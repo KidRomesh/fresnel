@@ -79,7 +79,7 @@ It needs no root to run, and does not touch icons, fonts or your session.
 
 ## Building
 
-`cargo test`, `cargo build --release`. `install.sh` puts a build in `~/.local` without pacman. To release: set the version in `Cargo.toml` and `packaging/PKGBUILD`, write the changelog, push a tag like `v1.4.0`, and the GitHub Action makes the package.
+`cargo test`, `cargo build --release`. `install.sh` puts a build in `~/.local` without pacman. To release: set the version in `Cargo.toml` and `packaging/PKGBUILD`, write the changelog, push a tag like `v1.4.1`, and the GitHub Action makes the package.
 
 ## About
 

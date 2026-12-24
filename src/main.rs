@@ -1741,6 +1741,7 @@ fn daylight(p: &Paths) -> Result<()> {
     }
     write_json(&p.options(), &opt)?;
     apply_wall(p, true, pick.as_ref())?;
+    let _ = widgets(p, &opt, true);
     write_json(&p.daylight(), &day)
 }
 

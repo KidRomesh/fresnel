@@ -67,6 +67,24 @@ Window {
     readonly property int corner: filled ? 0 : 20
     property bool leaving: false
 
+    // Day or night can fall in many ways: a switch, a scene, a new town, or
+    // the sun itself while this window is open. The colours follow them all.
+    property string toned: ""
+    onNowChanged: {
+        if (toned !== "" && toned !== now.mode) {
+            reload(false);
+        }
+        toned = now.mode;
+    }
+    SystemPalette { id: kde }
+    readonly property color deskTone: kde.window
+    onDeskToneChanged: listen.restart()
+    Timer {
+        id: listen
+        interval: 600
+        onTriggered: if (!win.busy) win.run(["state"], out => win.now = JSON.parse(out))
+    }
+
     // Finish what is running first: half a switch is worse than a late goodbye.
     onClosing: close => {
         if (busy) {
@@ -221,7 +239,8 @@ Window {
         }
         run(["wall", "list", "--json"], out => {
             const all = JSON.parse(out);
-            const keep = scan ? all.current : (picked?.path ?? all.current);
+            // Looking at the one on the desktop? Then stay with the desktop.
+            const keep = scan || picked?.path === current ? all.current : (picked?.path ?? all.current);
             folder = all.folder;
             defaults = all.defaults;
             hasDefaults = all.has_defaults;

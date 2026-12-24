@@ -57,6 +57,22 @@ PlasmoidItem {
 
             readonly property point spot: seed.stage && seed.glass ? seed.glass.mapFromItem(seed.stage, hover.point.position.x, hover.point.position.y) : Qt.point(0, 0)
             readonly property real curve: Math.min(14, width / 2, height / 2)
+            // Docked to an edge, the glass is square there: 1 top, 2 bottom, 4 left, 8 right.
+            readonly property int edges: seed.glass?.enabledBorders ?? 15
+            function bend(sides, inset) {
+                return (edges & sides) === sides ? Math.max(0, curve - inset) : 0;
+            }
+            component Pane: PathRectangle {
+                property real inset: 0
+                x: inset
+                y: inset
+                width: light.width - 2 * inset
+                height: light.height - 2 * inset
+                topLeftRadius: light.bend(5, inset)
+                topRightRadius: light.bend(9, inset)
+                bottomLeftRadius: light.bend(6, inset)
+                bottomRightRadius: light.bend(10, inset)
+            }
 
             component Glow: RadialGradient {
                 property color tone
@@ -74,7 +90,7 @@ PlasmoidItem {
                 strokeColor: "transparent"
                 strokeWidth: -1
                 fillGradient: Glow { tone: Kirigami.Theme.highlightColor; strength: 0.2; centerRadius: 120 }
-                PathRectangle { width: light.width; height: light.height; radius: light.curve }
+                Pane {}
             }
             // …and a brighter line where it catches the rim.
             ShapePath {
@@ -82,8 +98,8 @@ PlasmoidItem {
                 strokeWidth: -1
                 fillRule: ShapePath.OddEvenFill
                 fillGradient: Glow { tone: Kirigami.Theme.textColor; strength: 0.5; centerRadius: 90 }
-                PathRectangle { width: light.width; height: light.height; radius: light.curve }
-                PathRectangle { x: 1.2; y: 1.2; width: light.width - 2.4; height: light.height - 2.4; radius: Math.max(0, light.curve - 1.2) }
+                Pane {}
+                Pane { inset: 1.2 }
             }
         }
     }

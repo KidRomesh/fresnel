@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.1
+
+- A panel that docks to the screen's edge and floats again no longer keeps an outline of its other shape. The light under the cursor follows its corners too.
+- Follow the sun: when a new town, a scene or the sun itself changes day to night, the Fresnel window changes with everything else.
+
 ## 1.4.0
 
 - **Real glass:** one recipe for every surface. It keeps the wallpaper's own colours: airy with dark text in light mode, deep with white text in dark mode. The window and the widgets on the desktop bend the picture at their rim.

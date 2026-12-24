@@ -1,6 +1,6 @@
 # Maintainer: Romeshraj (KidRomesh)
 pkgname=fresnel
-pkgver=1.4.0
+pkgver=1.4.1
 pkgrel=1
 pkgdesc="A glass layer for KDE Plasma that follows your wallpaper, with one switch to undo it all"
 arch=(x86_64)

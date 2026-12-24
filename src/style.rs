@@ -7,7 +7,7 @@ use std::fmt::Write;
 use std::path::Path;
 
 /// Goes up when the drawing changes, so Plasma never shows a cached old one.
-const ART: u8 = 5;
+const ART: u8 = 6;
 
 pub fn name(mode: Mode, alpha: f32) -> String {
     format!(
@@ -17,8 +17,7 @@ pub fn name(mode: Mode, alpha: f32) -> String {
     )
 }
 
-/// `dock` is the opacity for panels on the bottom edge, if it differs.
-fn frame(r: f32, alpha: f32, dock: Option<f32>, mode: Mode) -> String {
+fn frame(r: f32, alpha: f32, shadow: bool, mode: Mode) -> String {
     const M: f32 = 32.0;
     const P: f32 = 10.0;
     let dark = mode == Mode::Dark;
@@ -65,38 +64,34 @@ fn frame(r: f32, alpha: f32, dock: Option<f32>, mode: Mode) -> String {
             _ => format!("M{l} {t}H{rr}V{b}H{l}z"),
         }
     };
-    // Plasma looks for "south-" pieces first when a panel sits at the bottom.
-    let sets = [("", alpha, 0.0), ("south-", dock.unwrap_or(alpha), 200.0)];
-    for (edge, alpha, top) in sets.into_iter().take(if dock.is_some() { 2 } else { 1 }) {
-        for (n, c, w, x, y, pw, ph) in grid(0.0, top, r) {
-            let outer = shape(c, w, x, y, pw, ph, 0.0);
+    for (n, c, w, x, y, pw, ph) in grid(0.0, 0.0, r) {
+        let outer = shape(c, w, x, y, pw, ph, 0.0);
+        let _ = write!(
+            o,
+            "<g id=\"{n}\"><rect x=\"{x}\" y=\"{y}\" width=\"{pw}\" height=\"{ph}\" fill=\"#000\" fill-opacity=\"0\"/>\
+            <path class=\"ColorScheme-Background\" style=\"fill:currentColor;fill-opacity:{alpha:.3}\" d=\"{outer}\"/>"
+        );
+        if n != "center" {
             let _ = write!(
                 o,
-                "<g id=\"{edge}{n}\"><rect x=\"{x}\" y=\"{y}\" width=\"{pw}\" height=\"{ph}\" fill=\"#000\" fill-opacity=\"0\"/>\
-            <path class=\"ColorScheme-Background\" style=\"fill:currentColor;fill-opacity:{alpha:.3}\" d=\"{outer}\"/>"
+                "<path fill=\"#fff\" fill-opacity=\"{ring}\" fill-rule=\"evenodd\" d=\"{outer}{}\"/>",
+                shape(c, w, x, y, pw, ph, 1.0)
             );
-            if n != "center" {
-                let _ = write!(
-                    o,
-                    "<path fill=\"#fff\" fill-opacity=\"{ring}\" fill-rule=\"evenodd\" d=\"{outer}{}\"/>",
-                    shape(c, w, x, y, pw, ph, 1.0)
-                );
-            }
-            o.push_str("</g>\n");
         }
-        for (n, c, w, x, y, pw, ph) in grid(100.0, top, r) {
-            let _ = writeln!(
-                o,
-                "<g id=\"mask-{edge}{n}\"><rect x=\"{x}\" y=\"{y}\" width=\"{pw}\" height=\"{ph}\" fill=\"#000\" fill-opacity=\"0\"/>\
+        o.push_str("</g>\n");
+    }
+    for (n, c, w, x, y, pw, ph) in grid(100.0, 0.0, r) {
+        let _ = writeln!(
+            o,
+            "<g id=\"mask-{n}\"><rect x=\"{x}\" y=\"{y}\" width=\"{pw}\" height=\"{ph}\" fill=\"#000\" fill-opacity=\"0\"/>\
             <path fill=\"#000\" d=\"{}\"/></g>",
-                shape(c, w, x, y, pw, ph, 0.0)
-            );
-        }
+            shape(c, w, x, y, pw, ph, 0.0)
+        );
     }
     // Only for pop-ups. Plasma hangs a panel's shadow on its whole window, and
     // for a floating one it sometimes forgets to trim it: a faint box is left
     // between the panel and the edge of the screen.
-    if dock.is_none() {
+    if shadow {
         // Shadow ring: starts at the panel's edge and fades out over P pixels.
         let (sx, c) = (200.0, P + r);
         let (x1, x2, y1, y2) = (sx + c, sx + c + M, c, c + M);
@@ -179,9 +174,8 @@ fn frame(r: f32, alpha: f32, dock: Option<f32>, mode: Mode) -> String {
     for (k, side) in ["top", "bottom", "left", "right"].into_iter().enumerate() {
         let tall = k < 2;
         hint(&format!("hint-{side}-margin"), k, 4.0, 4.0);
-        hint(&format!("south-hint-{side}-margin"), k + 14, 4.0, 4.0);
         hint(&format!("thick-hint-{side}-margin"), k + 4, 8.0, 8.0);
-        if dock.is_none() {
+        if shadow {
             hint(
                 &format!("shadow-hint-{side}-margin"),
                 k + 8,
@@ -199,9 +193,9 @@ fn frame(r: f32, alpha: f32, dock: Option<f32>, mode: Mode) -> String {
 }
 
 pub fn write(dir: &Path, name: &str, mode: Mode, alpha: f32) -> Result<()> {
-    let panel = frame(14.0, alpha, None, mode);
+    let panel = frame(14.0, alpha, false, mode);
     // Pop-ups hold text and controls, so their glass stays thicker.
-    let popup = frame(6.0, 1.0 - (1.0 - alpha) * 0.5, None, mode);
+    let popup = frame(6.0, 1.0 - (1.0 - alpha) * 0.5, true, mode);
     for sub in ["", "translucent/"] {
         write_atomic(
             &dir.join(format!("{sub}widgets/panel-background.svg")),
@@ -218,11 +212,36 @@ pub fn write(dir: &Path, name: &str, mode: Mode, alpha: f32) -> Result<()> {
     )?;
     let meta = serde_json::json!({
         "KPlugin": { "Id": name, "Name": "Fresnel glass", "Description": "Frosted panels and pop-ups",
-            "Authors": [{ "Name": "Romi and Mithra" }], "Version": "1.4.0", "License": "MIT", "EnabledByDefault": true },
+            "Authors": [{ "Name": "Romi and Mithra" }], "Version": "1.4.1", "License": "MIT", "EnabledByDefault": true },
         "X-Plasma-API": "5.0"
     });
     write_atomic(
         &dir.join("metadata.json"),
         serde_json::to_string_pretty(&meta)?.as_bytes(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A panel's shadow stays behind when the panel docks and floats again.
+    #[test]
+    fn panels_cast_no_shadow() {
+        for mode in [Mode::Dark, Mode::Light] {
+            assert!(!frame(14.0, 0.6, false, mode).contains("shadow-"));
+            assert!(frame(6.0, 0.8, true, mode).contains("shadow-top"));
+        }
+    }
+
+    #[test]
+    fn panels_are_written_without_one() {
+        let dir = std::env::temp_dir().join(format!("fresnel-style-{}", std::process::id()));
+        write(&dir, "x", Mode::Dark, 0.6).unwrap();
+        for f in ["", "translucent/"] {
+            let svg = dir.join(format!("{f}widgets/panel-background.svg"));
+            assert!(!std::fs::read_to_string(svg).unwrap().contains("shadow-"));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
