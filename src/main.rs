@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const HELP: &str = "\
 fresnel: a glass skin for KDE Plasma that follows your wallpaper
@@ -756,6 +756,31 @@ fn listen() -> Result<zbus::blocking::Connection> {
         .build()?)
 }
 
+/// Are the live colours still the ones we put there? Another tool (skwd has its
+/// own KDE colours) may have painted over them.
+fn colours_are_ours(p: &Paths) -> Result<bool> {
+    let live = Ini::load(&p.globals())?;
+    let Some(name) = live
+        .get("[General]", "ColorScheme")
+        .filter(|n| n.starts_with("Fresnel"))
+    else {
+        return Ok(false);
+    };
+    let ours = Ini::load(&p.scheme(&name))?;
+    Ok(live.get("[General]", "AccentColor").is_none()
+        && ["[Colors:Window]", "[Colors:View]", "[Colors:Header]"]
+            .iter()
+            .all(|g| {
+                live.get(g, "BackgroundNormal") == ours.get(g, "BackgroundNormal")
+                    && live.get(g, "DecorationFocus") == ours.get(g, "DecorationFocus")
+            }))
+}
+
+/// How long after a new wallpaper (or login) to guard our colours, and how
+/// often to repaint in that time. Later changes are yours, so they stay.
+const GUARD: Duration = Duration::from_secs(60);
+const REPAIRS: u8 = 3;
+
 /// Sleeps until Plasma or skwd writes down a new wallpaper. No polling.
 fn watch(p: &Paths) -> Result<()> {
     use inotify::{Inotify, WatchMask};
@@ -768,6 +793,8 @@ fn watch(p: &Paths) -> Result<()> {
     let _ = ino.watches().add(p.cache.join("skwd-wall"), mask);
     let mut buf = [0u8; 8192];
     let mut tries = 0;
+    let mut guard_until = Instant::now() + GUARD;
+    let mut repairs = 0;
     loop {
         {
             let _l = lock(p)?;
@@ -779,6 +806,17 @@ fn watch(p: &Paths) -> Result<()> {
                     tries = 0;
                     if changed {
                         println!("new wallpaper, new colours");
+                        guard_until = Instant::now() + GUARD;
+                        repairs = 0;
+                    } else if Instant::now() < guard_until
+                        && repairs < REPAIRS
+                        && !colours_are_ours(p)?
+                    {
+                        repairs += 1;
+                        println!("something else changed the colours, putting ours back");
+                        if let Err(e) = apply(p, true) {
+                            eprintln!("couldn't put them back: {e:#}");
+                        }
                     }
                 }
                 // Right after login Plasma may not answer yet.
@@ -795,15 +833,17 @@ fn watch(p: &Paths) -> Result<()> {
         loop {
             let hit = ino.read_events_blocking(&mut buf)?.any(|e| {
                 e.name.is_some_and(|n| {
-                    n == "plasma-org.kde.plasma.desktop-appletsrc" || n == "outputs.json"
+                    n == "plasma-org.kde.plasma.desktop-appletsrc"
+                        || n == "outputs.json"
+                        || n == "kdeglobals"
                 })
             });
             if hit {
                 break;
             }
         }
-        // Let the wallpaper settle, and let skwd's own theming finish first.
-        std::thread::sleep(Duration::from_millis(1500));
+        // Let the wallpaper settle, and let other tools finish first.
+        std::thread::sleep(Duration::from_millis(1200));
     }
 }
 
