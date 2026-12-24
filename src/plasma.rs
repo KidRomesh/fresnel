@@ -1,6 +1,6 @@
 //! Everything that talks to the running desktop.
 use anyhow::{Context, Result, bail};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use zbus::blocking::{Connection, connection};
@@ -31,6 +31,152 @@ pub fn wallpaper() -> Result<PathBuf> {
     parse_wallpaper(&text)
 }
 
+/// What hangs on one desktop.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+pub struct Hung {
+    pub id: u32,
+    pub plugin: String,
+    /// The picture kept for KDE's plain image wallpaper; other kinds keep their own settings.
+    pub image: String,
+}
+
+pub fn hung() -> Result<Vec<Hung>> {
+    let said = evaluate(
+        "var ds = desktops(); for (var i = 0; i < ds.length; i++) { var d = ds[i]; \
+         d.currentConfigGroup = ['Wallpaper', 'org.kde.image', 'General']; \
+         print(d.id + '\\t' + d.wallpaperPlugin + '\\t' + d.readConfig('Image', '') + '\\n'); }",
+    )?;
+    Ok(said
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.splitn(3, '\t');
+            Some(Hung {
+                id: f.next()?.trim().parse().ok()?,
+                plugin: f.next()?.to_owned(),
+                image: f.next()?.to_owned(),
+            })
+        })
+        .collect())
+}
+
+/// Put earlier wallpapers back where they hung.
+pub fn rehang(walls: &[Hung]) -> Result<()> {
+    let js = format!(
+        "var w = {}; var ds = desktops(); for (var i = 0; i < ds.length; i++) {{ \
+         for (var j = 0; j < w.length; j++) {{ if (w[j].id != ds[i].id) continue; var d = ds[i]; \
+         d.currentConfigGroup = ['Wallpaper', 'org.kde.image', 'General']; \
+         d.writeConfig('Image', w[j].image); d.wallpaperPlugin = w[j].plugin; }} }} print('rehung');",
+        serde_json::to_string(walls)?
+    );
+    match evaluate(&js)?.trim() {
+        "rehung" => Ok(()),
+        s => bail!("Plasma answered: {s}"),
+    }
+}
+
+/// Throw away every panel and ask KDE for its standard one.
+pub fn standard_panel() -> Result<()> {
+    evaluate(
+        "var p = panels(); for (var i = 0; i < p.length; i++) p[i].remove(); \
+         loadTemplate('org.kde.plasma.desktop.defaultPanel');",
+    )
+    .map(drop)
+}
+
+pub fn panel_count() -> Result<usize> {
+    evaluate("print(panels().length);")?
+        .trim()
+        .parse()
+        .context("counting panels")
+}
+
+/// Bring our window to the front, with a one-shot KWin script.
+pub fn raise_app(script: &Path) -> Result<()> {
+    crate::ini::write_atomic(
+        script,
+        b"for (const w of workspace.windowList()) if (String(w.resourceClass) === 'org.fresnel.qml') \
+          { w.minimized = false; workspace.activeWindow = w; }\n",
+    )?;
+    const NAME: &str = "fresnel-raise";
+    let b = bus()?;
+    let call = |method: &str, name: bool| {
+        let (to, at, what) = (
+            Some("org.kde.KWin"),
+            "/Scripting",
+            Some("org.kde.kwin.Scripting"),
+        );
+        if name {
+            b.call_method(to, at, what, method, &(NAME,))
+        } else {
+            b.call_method(to, at, what, method, &())
+        }
+    };
+    let _ = call("unloadScript", true);
+    b.call_method(
+        Some("org.kde.KWin"),
+        "/Scripting",
+        Some("org.kde.kwin.Scripting"),
+        "loadScript",
+        &(script.to_string_lossy().as_ref(), NAME),
+    )?;
+    call("start", false)?;
+    std::thread::sleep(Duration::from_millis(300));
+    call("unloadScript", true)?;
+    Ok(())
+}
+
+pub fn notify(title: &str, text: &str) -> Result<()> {
+    let hints: std::collections::HashMap<&str, zbus::zvariant::Value> = Default::default();
+    bus()?.call_method(
+        Some("org.freedesktop.Notifications"),
+        "/org/freedesktop/Notifications",
+        Some("org.freedesktop.Notifications"),
+        "Notify",
+        &(
+            "Fresnel",
+            0u32,
+            "fresnel",
+            title,
+            text,
+            Vec::<&str>::new(),
+            hints,
+            0i32,
+        ),
+    )?;
+    Ok(())
+}
+
+/// Hang a still picture on every screen. (`d.wallpaperPlugin` first: the
+/// setting belongs to whichever wallpaper type is active.)
+pub fn hang(picture: &Path) -> Result<()> {
+    let url = serde_json::to_string(&to_url(picture))?;
+    let js = format!(
+        "var ds = desktops(); var n = 0; for (var i = 0; i < ds.length; i++) {{ var d = ds[i]; \
+         if (d.screen < 0) continue; d.wallpaperPlugin = 'org.kde.image'; \
+         d.currentConfigGroup = ['Wallpaper', 'org.kde.image', 'General']; \
+         d.writeConfig('Image', {url}); n++; }} print('hung ' + n);"
+    );
+    let said = evaluate(&js).context("asking Plasma to change the wallpaper")?;
+    match said.trim() {
+        "hung 0" => bail!("Plasma has no desktop to hang it on"),
+        s if s.starts_with("hung ") => Ok(()),
+        s => bail!("Plasma answered: {s}"),
+    }
+}
+
+fn to_url(p: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut s = String::from("file://");
+    for &b in p.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) {
+            s.push(b as char);
+        } else {
+            s.push_str(&format!("%{b:02X}"));
+        }
+    }
+    s
+}
+
 fn parse_wallpaper(text: &str) -> Result<PathBuf> {
     let mut rows: Vec<(u32, &str, &str)> = text
         .lines()
@@ -56,7 +202,7 @@ fn from_url(s: &str) -> PathBuf {
         return s.into();
     };
     // A literal path with % in it (skwd writes these) wins over decoding.
-    if std::path::Path::new(p).exists() {
+    if Path::new(p).exists() {
         return p.into();
     }
     let b = p.as_bytes();
@@ -237,6 +383,20 @@ fn plugin_roots() -> Vec<PathBuf> {
     roots
 }
 
+/// Is this Plasma widget installed for everyone?
+pub fn has_widget(id: &str) -> bool {
+    let dirs = std::env::var("XDG_DATA_DIRS")
+        .ok()
+        .filter(|d| !d.is_empty());
+    dirs.as_deref()
+        .unwrap_or("/usr/local/share:/usr/share")
+        .split(':')
+        .any(|d| Path::new(d).join("plasma/plasmoids").join(id).exists())
+        || plugin_roots()
+            .iter()
+            .any(|r| r.join(format!("plasma/applets/{id}.so")).exists())
+}
+
 pub fn has_kvantum() -> bool {
     plugin_roots()
         .iter()
@@ -260,6 +420,12 @@ pub fn frame_engine() -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn urls_survive_the_trip() {
+        for p in ["/a/b.png", "/x/A one #1%.JPG", "/படம்/it's \"q\".png"] {
+            assert_eq!(from_url(&to_url(Path::new(p))), PathBuf::from(p));
+        }
+    }
     #[test]
     fn picks_first_screen_with_a_picture() {
         let t = "1\torg.kde.image\tfile:///b.png\n0\torg.kde.image\tfile:///a%20b.jpg\n";

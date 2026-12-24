@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 /// Goes up when the arrangement below changes; `fresnel on` then rebuilds it.
-pub const LAYOUT: u32 = 5;
+pub const LAYOUT: u32 = 7;
 
 type Group = (String, Vec<String>);
 
@@ -25,11 +25,71 @@ pub struct Saved {
     /// Which arrangement they follow.
     #[serde(default)]
     pub layout: u32,
-    /// KWin's top-left corner actions, which the pane borrows: (group, key, value).
+    /// KWin's top-left corner actions, which the pane borrowed before layout 7: (group, key, value).
     #[serde(default)]
     pub corner: Option<Vec<(String, String, Option<String>)>>,
+    /// What the panels looked like when we made them, to notice your changes.
+    #[serde(default)]
+    pub shape: String,
+    /// The Fresnel version whose tray widget is loaded.
+    #[serde(default)]
+    pub version: String,
 }
 
+/// Your Fresnel panels, put away while glass is off.
+#[derive(Serialize, Deserialize, Default, Debug)]
+pub struct Mine {
+    pub layout: u32,
+    pub shape: String,
+    pub panels: Vec<Group>,
+    pub views: Vec<Group>,
+}
+
+/// Panels in a nutshell: edge, hiding and widgets, in no particular order.
+fn shape(applets: &Ini, views: &Ini, ids: &BTreeSet<String>) -> String {
+    let mut all: Vec<String> = ids
+        .iter()
+        .filter(|i| applets.get(&container(i), "plugin").as_deref() == Some("org.kde.panel"))
+        .map(|i| {
+            let root = container(i);
+            let mut w: Vec<String> = applets
+                .groups()
+                .iter()
+                .filter(|g| {
+                    within(g, &root) && part(g, 2) == Some("Applets") && part(g, 4).is_none()
+                })
+                .filter_map(|g| applets.get(g, "plugin"))
+                .collect();
+            w.sort();
+            format!(
+                "{} {} {}",
+                applets.get(&root, "location").unwrap_or_default(),
+                views
+                    .get(&format!("[PlasmaViews][Panel {i}]"), "panelVisibility")
+                    .unwrap_or_else(|| "0".into()),
+                w.join(" ")
+            )
+        })
+        .collect();
+    all.sort();
+    all.join("; ")
+}
+
+/// The shape of a fresh, untouched arrangement.
+pub fn plain_shape(dash: bool) -> String {
+    let (mut a, mut v) = (Ini::default(), Ini::default());
+    build(&mut a, &mut v, BTreeSet::new(), 0, dash).shape
+}
+
+/// Every number a panel or widget in these groups goes by.
+fn numbers<'a>(names: impl Iterator<Item = &'a String>) -> BTreeSet<u32> {
+    names
+        .filter(|n| part(n, 0) == Some("Containments"))
+        .flat_map(|n| [part(n, 1), part(n, 3), part(n, 5)])
+        .flatten()
+        .filter_map(|n| n.parse().ok())
+        .collect()
+}
 fn part(group: &str, n: usize) -> Option<&str> {
     group
         .strip_prefix('[')?
@@ -107,7 +167,7 @@ struct Island {
     edge: u8,
     align: u8,
     height: u32,
-    /// 0 always visible, 1 hidden until you touch the edge, 2 steps aside for windows.
+    /// 0 always visible, 1 hidden until you touch the edge, 2 steps aside for windows (not used now).
     hide: u8,
     widgets: Vec<Widget>,
 }
@@ -121,6 +181,9 @@ struct Widget {
 }
 
 const KICKOFF: &str = "org.kde.plasma.kickoff";
+/// KDE's full-screen launcher, from the kdeplasma-addons package.
+pub const DASH: &str = "org.kde.plasma.kickerdash";
+const LAUNCHERS: [&str; 3] = [DASH, KICKOFF, "org.kde.plasma.kicker"];
 const CLOCK: &str = "org.kde.plasma.digitalclock";
 const WEATHER: &str = "org.kde.plasma.weather";
 const TRAY: &str = "org.kde.plasma.systemtray";
@@ -134,7 +197,7 @@ const REPLACED: [&str; 14] = [
     PANE,
     KICKOFF,
     "org.kde.plasma.kicker",
-    "org.kde.plasma.kickerdash",
+    DASH,
     CLOCK,
     WEATHER,
     TRAY,
@@ -147,11 +210,10 @@ const REPLACED: [&str; 14] = [
     "org.kde.plasma.panelspacer",
 ];
 
-const LEFT: u8 = 1;
 const RIGHT: u8 = 2;
 const CENTRE: u8 = 132;
 
-fn islands() -> [Island; 4] {
+fn islands(dash: bool) -> [Island; 3] {
     let widget = |plugin, from, set| Widget { plugin, from, set };
     [
         Island {
@@ -179,30 +241,27 @@ fn islands() -> [Island; 4] {
             edge: 3,
             align: RIGHT,
             height: 36,
-            hide: 0,
+            hide: 1,
             widgets: vec![widget(TRAY, &[TRAY], &[])],
         },
         Island {
             edge: 4,
             align: CENTRE,
             height: 54,
-            hide: 2,
+            hide: 1,
             widgets: vec![
-                widget(KICKOFF, &[KICKOFF], &[]),
+                // The dashboard follows our colours instead of plain black.
+                if dash {
+                    widget(DASH, &[DASH], &[("General", "forceDarkMode", "false")])
+                } else {
+                    widget(KICKOFF, &[KICKOFF], &[])
+                },
                 widget(
                     TASKS,
                     &[TASKS, "org.kde.plasma.taskmanager"],
                     &[("General", "fill", "false")],
                 ),
             ],
-        },
-        // The Fresnel pane, tucked into the top-left corner.
-        Island {
-            edge: 3,
-            align: LEFT,
-            height: 36,
-            hide: 1,
-            widgets: vec![widget(PANE, &[PANE], &[])],
         },
     ]
 }
@@ -221,14 +280,89 @@ fn transplant(ini: &mut Ini, old: &[Group], from: &str, to: &str, plugin: &str) 
 }
 
 /// Swap the old panels for ours. Both files must be at rest (shell paused).
-pub fn install(applets: &mut Ini, views: &mut Ini) -> Saved {
+/// `mine` is your own arrangement from last time, if there was one.
+pub fn install(applets: &mut Ini, views: &mut Ini, dash: bool, mine: Option<Mine>) -> Saved {
     let ids = panel_ids(applets);
-    build(applets, views, ids, 0)
+    // An untouched arrangement of an older version makes room for the new one.
+    if let Some(mine) = mine
+        && !mine.panels.is_empty()
+        && (mine.layout == LAYOUT || !mine.is_plain())
+    {
+        // The old panels leave as these arrive, so only what stays can clash.
+        let roots: Vec<String> = ids.iter().map(container).collect();
+        let theirs: Vec<String> = applets
+            .groups()
+            .into_iter()
+            .filter(|g| !roots.iter().any(|r| within(g, r)))
+            .collect();
+        if numbers(theirs.iter()).is_disjoint(&numbers(mine.panels.iter().map(|g| &g.0))) {
+            let mut saved = away(applets, views, &ids);
+            for (ini, groups) in [(applets, &mine.panels), (views, &mine.views)] {
+                for (name, body) in groups {
+                    ini.put_group(name, Some(body));
+                }
+            }
+            saved.ours = mine.ours();
+            saved.layout = LAYOUT;
+            saved.shape = mine.shape;
+            return saved;
+        }
+    }
+    build(applets, views, ids, 0, dash)
+}
+
+impl Mine {
+    fn ini(&self) -> (Ini, Ini) {
+        let (mut a, mut v) = (Ini::default(), Ini::default());
+        for (n, b) in &self.panels {
+            a.put_group(n, Some(b));
+        }
+        for (n, b) in &self.views {
+            v.put_group(n, Some(b));
+        }
+        (a, v)
+    }
+    /// Just as we made it?
+    fn is_plain(&self) -> bool {
+        let (a, v) = self.ini();
+        shape(&a, &v, &panel_ids(&a)) == self.shape
+    }
+    fn ours(&self) -> Vec<u32> {
+        self.panels
+            .iter()
+            .filter(|(n, b)| part(n, 2).is_none() && b.iter().any(|l| l == "plugin=org.kde.panel"))
+            .filter_map(|(n, _)| part(n, 1)?.parse().ok())
+            .collect()
+    }
+}
+
+/// Lift these panels out of both files.
+fn away(applets: &mut Ini, views: &mut Ini, ids: &BTreeSet<String>) -> Saved {
+    let roots: Vec<String> = ids.iter().map(container).collect();
+    Saved {
+        panels: lift(applets, |g| roots.iter().any(|r| within(g, r))),
+        views: lift(views, |g| {
+            view_id(g).is_some_and(|i| ids.contains(&i.to_string()))
+        }),
+        layout: LAYOUT,
+        ..Default::default()
+    }
+}
+
+/// Our panels, minus any you have removed since.
+pub fn still_there(applets: &Ini, ours: &[u32]) -> Vec<u32> {
+    let live = |i: &&u32| applets.group_lines(&container(i)).is_some();
+    ours.iter().filter(live).copied().collect()
 }
 
 /// Move our own panels to the current arrangement, keeping their settings.
-pub fn rearrange(applets: &mut Ini, views: &mut Ini, saved: &mut Saved) {
-    let ids = saved.ours.iter().map(u32::to_string).collect();
+pub fn rearrange(applets: &mut Ini, views: &mut Ini, saved: &mut Saved, dash: bool) {
+    let ids: BTreeSet<String> = saved.ours.iter().map(u32::to_string).collect();
+    if !saved.shape.is_empty() && shape(applets, views, &ids) != saved.shape {
+        // You made it your own, so an update leaves it alone.
+        saved.layout = LAYOUT;
+        return;
+    }
     // Stay clear of the numbers the saved old taskbar will want back.
     let old = Ini::parse(
         &saved
@@ -237,12 +371,19 @@ pub fn rearrange(applets: &mut Ini, views: &mut Ini, saved: &mut Saved) {
             .map(|(n, _)| format!("{n}\n"))
             .collect::<String>(),
     );
-    let new = build(applets, views, ids, highest_id(&old));
+    let new = build(applets, views, ids, highest_id(&old), dash);
     saved.ours = new.ours;
+    saved.shape = new.shape;
     saved.layout = LAYOUT;
 }
 
-fn build(applets: &mut Ini, views: &mut Ini, ids: BTreeSet<String>, floor: u32) -> Saved {
+fn build(
+    applets: &mut Ini,
+    views: &mut Ini,
+    ids: BTreeSet<String>,
+    floor: u32,
+    dash: bool,
+) -> Saved {
     // Fresh numbers above everything ever used here, so nothing you add while
     // glass is on can clash with the old panels when they come back.
     let mut next = highest_id(applets).max(floor).max(
@@ -253,15 +394,7 @@ fn build(applets: &mut Ini, views: &mut Ini, ids: BTreeSet<String>, floor: u32) 
             .max()
             .unwrap_or(0),
     ) + 100;
-    let roots: Vec<String> = ids.iter().map(container).collect();
-    let mut saved = Saved {
-        panels: lift(applets, |g| roots.iter().any(|r| within(g, r))),
-        views: lift(views, |g| {
-            view_id(g).is_some_and(|i| ids.contains(&i.to_string()))
-        }),
-        layout: LAYOUT,
-        ..Default::default()
-    };
+    let mut saved = away(applets, views, &ids);
     let old = &saved.panels;
     // (where it lives, what it is) for each widget in the old panels.
     let widgets: Vec<(String, String)> = old
@@ -278,7 +411,7 @@ fn build(applets: &mut Ini, views: &mut Ini, ids: BTreeSet<String>, floor: u32) 
         next += 1;
         next
     };
-    for (i, island) in islands().into_iter().enumerate() {
+    for (i, island) in islands(dash).into_iter().enumerate() {
         let id = take();
         saved.ours.push(id);
         let root = container(id);
@@ -319,6 +452,21 @@ fn build(applets: &mut Ini, views: &mut Ini, ids: BTreeSet<String>, floor: u32) 
                 Some((from, _)) => transplant(applets, old, from, &home, widget.plugin),
                 None => applets.set(&home, "plugin", widget.plugin),
             }
+            if LAUNCHERS.contains(&widget.plugin) {
+                // A new kind of launcher starts fresh, but keeps your icon.
+                let page = format!("{home}[Configuration][General]");
+                let icon = widgets
+                    .iter()
+                    .filter(|(_, p)| LAUNCHERS.contains(&p.as_str()))
+                    .find_map(|(h, _)| {
+                        let page = format!("{h}[Configuration][General]");
+                        let (_, body) = old.iter().find(|(n, _)| *n == page)?;
+                        body.iter().find_map(|l| l.strip_prefix("icon="))
+                    });
+                if let Some(icon) = icon {
+                    applets.set(&page, "icon", icon);
+                }
+            }
             for (page, k, v) in widget.set {
                 applets.set(&format!("{home}[Configuration][{page}]"), k, v);
             }
@@ -342,42 +490,9 @@ fn build(applets: &mut Ini, views: &mut Ini, ids: BTreeSet<String>, floor: u32) 
             &island.height.to_string(),
         );
     }
+    let made = saved.ours.iter().map(u32::to_string).collect();
+    saved.shape = shape(applets, views, &made);
     saved
-}
-
-/// Free the top-left corner, remembering what it did.
-pub fn borrow_corner(kwin: &mut Ini) -> Vec<(String, String, Option<String>)> {
-    const OVERVIEW: &str = "[Effect-overview]";
-    const EDGES: &str = "[ElectricBorders]";
-    let old = [
-        (OVERVIEW, "BorderActivate"),
-        (OVERVIEW, "GridBorderActivate"),
-        (EDGES, "TopLeft"),
-    ]
-    .map(|(g, k)| (g.to_owned(), k.to_owned(), kwin.get(g, k)));
-    // 7 is KWin's number for top left, 9 for no edge. Other corners stay.
-    let without = |v: &str| {
-        let keep: Vec<&str> = v
-            .split(',')
-            .map(str::trim)
-            .filter(|n| *n != "7" && !n.is_empty())
-            .collect();
-        if keep.is_empty() {
-            "9".to_owned()
-        } else {
-            keep.join(",")
-        }
-    };
-    kwin.set(
-        OVERVIEW,
-        "BorderActivate",
-        &without(old[0].2.as_deref().unwrap_or("7")),
-    );
-    if let Some(v) = &old[1].2 {
-        kwin.set(OVERVIEW, "GridBorderActivate", &without(v));
-    }
-    kwin.set(EDGES, "TopLeft", "None");
-    old.to_vec()
 }
 
 pub fn return_corner(kwin: &mut Ini, old: &[(String, String, Option<String>)]) {
@@ -392,17 +507,22 @@ pub fn return_corner(kwin: &mut Ini, old: &[(String, String, Option<String>)]) {
     }
 }
 
-/// Take our panels out and put the old ones back, leaving everything else be.
-pub fn remove(applets: &mut Ini, views: &mut Ini, saved: &Saved) {
-    let ours: Vec<String> = saved.ours.iter().map(container).collect();
-    lift(applets, |g| ours.iter().any(|r| within(g, r)));
-    lift(views, |g| {
-        view_id(g).is_some_and(|i| saved.ours.contains(&i))
-    });
+/// Put the old panels back. Everything you had while glass was on, panels you
+/// added included, comes out as `Mine` for next time.
+pub fn remove(applets: &mut Ini, views: &mut Ini, saved: &Saved) -> Mine {
+    let mut ids = panel_ids(applets);
+    ids.extend(saved.ours.iter().map(u32::to_string));
+    let out = away(applets, views, &ids);
     for (ini, groups) in [(applets, &saved.panels), (views, &saved.views)] {
         for (name, body) in groups {
             ini.put_group(name, Some(body));
         }
+    }
+    Mine {
+        layout: saved.layout,
+        shape: saved.shape.clone(),
+        panels: out.panels,
+        views: out.views,
     }
 }
 
@@ -441,8 +561,8 @@ mod tests {
     #[test]
     fn round_trip_is_exact() {
         let (mut a, mut v) = (Ini::parse(APPLETS), Ini::parse(VIEWS));
-        let s = install(&mut a, &mut v);
-        assert_eq!(s.ours.len(), 4);
+        let s = install(&mut a, &mut v, true, None);
+        assert_eq!(s.ours.len(), 3);
         assert!(a.group_lines("[Containments][2]").is_none());
         assert_eq!(
             a.get(
@@ -460,7 +580,7 @@ mod tests {
     #[test]
     fn settings_move_with_you() {
         let (mut a, mut v) = (Ini::parse(APPLETS), Ini::parse(VIEWS));
-        let s = install(&mut a, &mut v);
+        let s = install(&mut a, &mut v, true, None);
         let t = a.text();
         assert_eq!(
             t.matches("launchers=applications:brave.desktop,applications:steam.desktop")
@@ -497,7 +617,7 @@ mod tests {
     #[test]
     fn rearranging_keeps_new_settings_and_the_way_back() {
         let (mut a, mut v) = (Ini::parse(APPLETS), Ini::parse(VIEWS));
-        let mut s = install(&mut a, &mut v);
+        let mut s = install(&mut a, &mut v, true, None);
         let weather = a
             .groups()
             .into_iter()
@@ -511,7 +631,7 @@ mod tests {
         a.set("[Containments][950]", "location", "5");
         a.set("[Containments][950]", "plugin", "org.kde.panel");
         let before = s.ours.clone();
-        rearrange(&mut a, &mut v, &mut s);
+        rearrange(&mut a, &mut v, &mut s, true);
         assert!(s.ours.iter().all(|i| !before.contains(i)));
         assert_eq!(a.text().matches("placeDisplayName=Chennai").count(), 1);
         assert!(
@@ -525,24 +645,35 @@ mod tests {
     }
 
     #[test]
-    fn corner_is_only_borrowed() {
-        for text in [
-            "[Windows]\nx=1\n",
-            "[Effect-overview]\nBorderActivate=7,1\n\n[ElectricBorders]\nTopLeft=ShowDesktop\nTopRight=None\n",
-        ] {
-            let mut k = Ini::parse(text);
-            let old = borrow_corner(&mut k);
-            let left = k.get("[Effect-overview]", "BorderActivate").unwrap();
-            assert!(!left.split(',').any(|n| n == "7") && !left.is_empty());
-            return_corner(&mut k, &old);
-            assert_eq!(k.text(), text);
-        }
+    fn older_versions_give_the_corner_back() {
+        let mut k = Ini::parse(
+            "[Effect-overview]
+BorderActivate=9
+
+[ElectricBorders]
+TopLeft=None
+TopRight=None
+",
+        );
+        let row = |g: &str, k: &str, v: Option<&str>| (g.into(), k.into(), v.map(str::to_owned));
+        let old = [
+            row("[Effect-overview]", "BorderActivate", None),
+            row("[ElectricBorders]", "TopLeft", Some("ShowDesktop")),
+        ];
+        return_corner(&mut k, &old);
+        assert_eq!(
+            k.text(),
+            "[ElectricBorders]
+TopLeft=ShowDesktop
+TopRight=None
+"
+        );
     }
 
     #[test]
     fn widgets_added_meanwhile_survive() {
         let (mut a, mut v) = (Ini::parse(APPLETS), Ini::parse(VIEWS));
-        let s = install(&mut a, &mut v);
+        let s = install(&mut a, &mut v, true, None);
         a.set("[Containments][1][Applets][900]", "plugin", "new");
         remove(&mut a, &mut v, &s);
         assert!(a.group_lines("[Containments][1][Applets][900]").is_some());
@@ -553,12 +684,54 @@ mod tests {
         let old = "[Containments][2]\nlocation=4\nplugin=org.kde.panel\n\n[Containments][2][Applets][7]\nplugin=org.kde.plasma.systemtray\n\n\
 [Containments][2][Applets][7][Configuration]\nSystrayContainmentId=8\n\n[Containments][8]\nlocation=0\nplugin=org.kde.plasma.private.systemtray\n";
         let (mut a, mut v) = (Ini::parse(old), Ini::default());
-        let s = install(&mut a, &mut v);
+        let s = install(&mut a, &mut v, true, None);
         assert!(
             a.group_lines("[Containments][8]").is_none()
                 && !a.text().contains("SystrayContainmentId")
         );
         remove(&mut a, &mut v, &s);
         assert_eq!(map(&a), map(&Ini::parse(old)));
+    }
+
+    #[test]
+    fn your_panels_come_back_next_time() {
+        let (mut a, mut v) = (Ini::parse(APPLETS), Ini::parse(VIEWS));
+        let s = install(&mut a, &mut v, true, None);
+        assert_eq!(s.shape.matches(';').count(), 2);
+        a.set("[Containments][950]", "location", "5");
+        a.set("[Containments][950]", "plugin", "org.kde.panel");
+        a.set("[Containments][950][Applets][951]", "plugin", "my.notes");
+        v.set("[PlasmaViews][Panel 950]", "floating", "1");
+        let with = (map(&a), map(&v));
+        let mine = remove(&mut a, &mut v, &s);
+        assert_eq!(
+            map(&a),
+            map(&Ini::parse(APPLETS)),
+            "nothing leaks into the old desktop"
+        );
+        assert_eq!(map(&v), map(&Ini::parse(VIEWS)));
+        assert!(!mine.is_plain());
+        let mut s = install(&mut a, &mut v, true, Some(mine));
+        assert_eq!((map(&a), map(&v)), with);
+        assert_eq!(s.ours.len(), 4);
+        // An update respects it.
+        s.layout -= 1;
+        rearrange(&mut a, &mut v, &mut s, true);
+        assert_eq!((map(&a), map(&v)), with);
+        assert_eq!(s.layout, LAYOUT);
+        remove(&mut a, &mut v, &s);
+        assert_eq!(map(&a), map(&Ini::parse(APPLETS)));
+    }
+
+    #[test]
+    fn plain_panels_follow_updates() {
+        let (mut a, mut v) = (Ini::default(), Ini::default());
+        let s = install(&mut a, &mut v, true, None);
+        assert_eq!(s.shape, plain_shape(true));
+        let mut mine = remove(&mut a, &mut v, &s);
+        assert!(mine.is_plain() && !mine.panels.is_empty());
+        mine.layout = 1;
+        a.set("[Containments][101]", "plugin", "taken");
+        assert_eq!(install(&mut a, &mut v, true, Some(mine)).ours.len(), 3);
     }
 }

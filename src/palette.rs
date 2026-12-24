@@ -11,7 +11,7 @@ pub enum Mode {
 }
 
 /// The two colours that define a wallpaper.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Seed {
     pub hue: f32,
     pub chroma: f32,
@@ -84,8 +84,12 @@ pub fn seed_from_file(path: &Path) -> Result<Seed> {
                 path.display()
             )
         })?;
+    Ok(seed_from_image(&img))
+}
+
+pub fn seed_from_image(img: &image::DynamicImage) -> Seed {
     let small = img.thumbnail(160, 160).to_rgb8();
-    Ok(seed(small.pixels().map(|p| Rgb(p[0], p[1], p[2]))))
+    seed(small.pixels().map(|p| Rgb(p[0], p[1], p[2])))
 }
 
 const BINS: usize = 36;

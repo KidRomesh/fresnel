@@ -11,19 +11,35 @@ bin="$HOME/.local/bin/fresnel"
 apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 install -Dm755 target/release/fresnel "$bin"
 mkdir -p "$apps"
-cat > "$apps/fresnel.desktop" <<D
+icons="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
+install -Dm644 app/fresnel.svg "$icons/fresnel.svg"
+# Older versions had an on/off entry; the app replaces it.
+rm -f "$apps/fresnel.desktop"
+# This exact name lets the dock match the window to its icon.
+cat > "$apps/org.fresnel.qml.desktop" <<D
 [Desktop Entry]
 Type=Application
 Name=Fresnel
-Comment=Switch the glass look on or off
-Exec="$bin" toggle
-Icon=preferences-desktop-theme-global
+Comment=Wallpapers, glass and colours
+Exec="$bin" app
+Icon=fresnel
 Categories=Settings;
-Actions=refresh;
+Keywords=wallpaper;theme;glass;colour;
+Actions=next;random;toggle;
 
-[Desktop Action refresh]
-Name=Refresh colours
-Exec="$bin" refresh
+[Desktop Action next]
+Name=Next wallpaper
+Exec="$bin" wall next
+
+[Desktop Action random]
+Name=Surprise wallpaper
+Exec="$bin" wall random
+
+[Desktop Action toggle]
+Name=Glass on or off
+Exec="$bin" toggle
 D
+if command -v kbuildsycoca6 >/dev/null; then kbuildsycoca6 >/dev/null 2>&1 || true; fi
 echo "Installed. Check it first:  ~/.local/bin/fresnel status"
 echo "Then switch it on:          ~/.local/bin/fresnel on"
+echo "The app is called Fresnel in your launcher."

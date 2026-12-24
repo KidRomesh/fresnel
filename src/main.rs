@@ -9,6 +9,8 @@ mod plasma;
 mod scheme;
 mod style;
 mod tiling;
+mod tray;
+mod walls;
 
 use anyhow::{Context, Result, bail};
 use ini::{Ini, write_atomic};
@@ -19,25 +21,36 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
+use walls::{Library, Wall, stamp};
 
 const HELP: &str = "\
 fresnel: a glass skin for KDE Plasma that follows your wallpaper
 
   fresnel on                    save your current look, then switch to glass
   fresnel off                   put everything back the way it was
+  fresnel quit                  the same, and close the Fresnel window
+  fresnel app                   open the Fresnel window
   fresnel toggle                on if off, off if on
   fresnel refresh               read the wallpaper again now
+  fresnel wall set NAME         hang a wallpaper; its colours come along
+  fresnel wall next|previous|random
+  fresnel wall list             every wallpaper in the library
+  fresnel wall scan             look for new pictures now
+  fresnel wall folder DIR       use another folder (default ~/Pictures/Wallpapers)
   fresnel status                what is on, and anything that needs attention
   fresnel set mode dark|light
   fresnel set glass 0-100       0 = solid title bars, 100 = almost clear
   fresnel set panels on|off     top islands and dock, or your own taskbar
   fresnel set apps on|off       frost inside Dolphin, Kate and other KDE apps
+  fresnel set skwd pause|keep   stop skwd changing wallpaper at login (`off` brings it back)
   fresnel set tiling on|off     windows share the screen (Meta+Shift+T switches it too)
   fresnel set wallpaper FILE    take colours from this picture
   fresnel set wallpaper auto    follow the desktop wallpaper (default)
 ";
 
 const UNIT: &str = "fresnel.service";
+const SKWD: &str = "skwd-daemon.service";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DECO: &str = "[org.kde.kdecoration2]";
 /// Settings in kdeglobals that a colour change touches, besides colour groups.
 const GLOBAL_KEYS: [(&str, &str); 8] = [
@@ -56,6 +69,7 @@ struct Paths {
     data: PathBuf,
     state: PathBuf,
     cache: PathBuf,
+    home: PathBuf,
 }
 
 impl Paths {
@@ -72,7 +86,26 @@ impl Paths {
             data: xdg("XDG_DATA_HOME", ".local/share"),
             state: xdg("XDG_STATE_HOME", ".local/state").join("fresnel"),
             cache: xdg("XDG_CACHE_HOME", ".cache"),
+            home: home.clone(),
         })
+    }
+    /// The desktop's Pictures folder, which may have a name in your language.
+    fn pictures(&self) -> PathBuf {
+        fs::read_to_string(self.config.join("user-dirs.dirs"))
+            .ok()
+            .and_then(|t| {
+                let v = t
+                    .lines()
+                    .find_map(|l| l.strip_prefix("XDG_PICTURES_DIR="))?
+                    .trim()
+                    .trim_matches('"')
+                    .to_owned();
+                Some(match v.strip_prefix("$HOME") {
+                    Some(rest) => self.home.join(rest.trim_start_matches('/')),
+                    None => PathBuf::from(v),
+                })
+            })
+            .unwrap_or_else(|| self.home.join("Pictures"))
     }
     fn globals(&self) -> PathBuf {
         self.config.join("kdeglobals")
@@ -88,6 +121,21 @@ impl Paths {
     }
     fn bar(&self) -> PathBuf {
         self.state.join("bar.json")
+    }
+    /// Your Fresnel panels while glass is off.
+    fn mine(&self) -> PathBuf {
+        self.state.join("mine.json")
+    }
+    /// The wallpaper you last had with Fresnel.
+    fn last_wall(&self) -> PathBuf {
+        self.state.join("wall.json")
+    }
+    /// There while skwd is paused by us.
+    fn skwd(&self) -> PathBuf {
+        self.state.join("skwd-paused")
+    }
+    fn app_lock(&self) -> PathBuf {
+        self.state.join("app.lock")
     }
     fn applets(&self) -> PathBuf {
         self.config.join("plasma-org.kde.plasma.desktop-appletsrc")
@@ -133,6 +181,10 @@ struct Options {
     apps: bool,
     tiling: bool,
     wallpaper: Option<PathBuf>,
+    /// Where the wallpaper library lives.
+    walls: Option<PathBuf>,
+    /// Keep skwd quiet while glass is on.
+    pause_skwd: bool,
 }
 
 impl Default for Options {
@@ -144,16 +196,21 @@ impl Default for Options {
             apps: true,
             tiling: false,
             wallpaper: None,
+            walls: None,
+            pause_skwd: false,
         }
     }
 }
 
-/// Your look, exactly as it was before `on`.
-#[derive(Serialize, Deserialize)]
+/// Your look, exactly as it was before `on`. Empty means KDE's own defaults.
+#[derive(Serialize, Deserialize, Default)]
 struct Before {
     keys: Vec<(String, String, Option<String>)>,
     colours: BTreeMap<String, Vec<String>>,
     decoration: Option<Vec<String>>,
+    /// Added in 0.9; older saves go without.
+    #[serde(default)]
+    walls: Option<Vec<plasma::Hung>>,
 }
 
 #[derive(Serialize, Deserialize, Default, PartialEq, Clone)]
@@ -178,8 +235,25 @@ fn write_json<T: Serialize>(p: &Path, v: &T) -> Result<()> {
     write_atomic(p, &serde_json::to_vec_pretty(v)?)
 }
 
+/// The way back is too important for one copy.
+fn write_twice<T: Serialize>(p: &Path, v: &T) -> Result<()> {
+    write_json(&spare(p), v)?;
+    write_json(p, v)
+}
+
+fn spare(p: &Path) -> PathBuf {
+    p.with_extension("copy.json")
+}
+
+fn read_either<T: for<'a> Deserialize<'a>>(p: &Path) -> Option<T> {
+    read_json(p)
+        .ok()
+        .flatten()
+        .or_else(|| read_json(&spare(p)).ok().flatten())
+}
+
 /// How apps were drawn before.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 struct AppsBefore {
     widget_style: Option<String>,
     kvantum_theme: Option<String>,
@@ -205,7 +279,19 @@ impl Before {
                 .filter_map(|n| g.group_lines(&n).map(|l| (n, l)))
                 .collect(),
             decoration: Ini::load(&p.kwin())?.group_lines(DECO),
+            walls: plasma::hung().ok(),
         })
+    }
+
+    /// No note at all: every colour setting goes, and KDE uses its own.
+    fn kde_defaults() -> Self {
+        Before {
+            keys: GLOBAL_KEYS
+                .iter()
+                .map(|&(a, b)| (a.into(), b.into(), None))
+                .collect(),
+            ..Default::default()
+        }
     }
 
     fn restore_keys(&self, g: &mut Ini) {
@@ -252,17 +338,6 @@ fn lock(p: &Paths) -> Result<fs::File> {
     Ok(f)
 }
 
-fn stamp(f: &Path) -> (u64, u64) {
-    fs::metadata(f).map_or((0, 0), |m| {
-        let t = m
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_secs());
-        (m.len(), t)
-    })
-}
-
 const KV: &str = "[General]";
 const FROST: [(&str, &str); 2] = [("kvantum", "Fresnel"), ("kvantum-dark", "FresnelDark")];
 
@@ -306,9 +381,11 @@ fn frost(p: &Paths, pal: &Palette, glass: u8) -> Result<()> {
 
 /// Give apps back their old style.
 fn thaw(p: &Paths) -> Result<()> {
-    let Some(old) = read_json::<AppsBefore>(&p.frost())? else {
+    if !p.frost().exists() {
         return Ok(());
-    };
+    }
+    // If the note is damaged, KDE's own style is the safe answer.
+    let old: AppsBefore = read_json(&p.frost()).ok().flatten().unwrap_or_default();
     let mut g = Ini::load(&p.globals())?;
     match &old.widget_style {
         Some(v) => g.set("[KDE]", "widgetStyle", v),
@@ -346,12 +423,18 @@ fn thaw(p: &Paths) -> Result<()> {
 /// Build a skin for the current wallpaper and switch to it.
 /// Returns false if nothing changed since last time.
 fn apply(p: &Paths, force: bool) -> Result<bool> {
+    apply_wall(p, force, None)
+}
+
+/// With `pick`, also hang that picture, at the moment the colours change.
+fn apply_wall(p: &Paths, force: bool, pick: Option<&Wall>) -> Result<bool> {
     let engine = plasma::frame_engine()
         .context("KWin's SVG frame engine is missing. Install it with: sudo pacman -S aurorae")?;
     let opt: Options = read_json(&p.options())?.unwrap_or_default();
-    let source = match &opt.wallpaper {
-        Some(f) => f.clone(),
-        None => plasma::wallpaper()?,
+    let source = match (pick, &opt.wallpaper) {
+        (Some(w), _) => w.path.clone(),
+        (None, Some(f)) => f.clone(),
+        (None, None) => plasma::wallpaper()?,
     };
     let file = palette::resolve_image(&source, opt.mode)?;
     let last: Active = read_json(&p.active())?.unwrap_or_default();
@@ -360,7 +443,18 @@ fn apply(p: &Paths, force: bool) -> Result<bool> {
         return Ok(false);
     }
 
-    let seed = palette::seed_from_file(&file)?;
+    let seed = match pick {
+        Some(w) => w.seed,
+        // Already in the library? Then its colours are known.
+        None => match library(p, &opt)
+            .walls()
+            .iter()
+            .find(|w| w.path == file && w.stamp == now)
+        {
+            Some(w) => w.seed,
+            None => palette::seed_from_file(&file)?,
+        },
+    };
     let pal = Palette::new(seed, opt.mode);
     let dark = Palette::new(seed, Mode::Dark);
     // KDE ignores a request for the theme it already has, so alternate two names.
@@ -380,6 +474,9 @@ fn apply(p: &Paths, force: bool) -> Result<bool> {
     g.unset("[General]", "AccentColor");
     g.set("[General]", "accentColorFromWallpaper", "false");
     g.save(&p.globals())?;
+    if let Some(w) = pick {
+        plasma::hang(&w.path)?;
+    }
     plasma::set_scheme(slot)?;
 
     let mut k = Ini::load(&p.kwin())?;
@@ -406,6 +503,159 @@ fn apply(p: &Paths, force: bool) -> Result<bool> {
         },
     )?;
     Ok(true)
+}
+
+/// Open the window, or bring it forward if it is open.
+/// KDE already ships the program that runs QML.
+fn app(p: &Paths) -> Result<()> {
+    use std::io::{Seek, Write};
+    fs::create_dir_all(&p.state)?;
+    let mut lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(p.app_lock())?;
+    if lock.try_lock().is_err() {
+        return plasma::raise_app(&p.cache.join("fresnel/raise.js"));
+    }
+    let file = p.cache.join("fresnel/app/Main.qml");
+    pane::write_app(&file, &std::env::current_exe()?)?;
+    let mut tried = String::new();
+    for runner in ["qml6", "/usr/lib/qt6/bin/qml", "/usr/lib64/qt6/bin/qml"] {
+        let child = Command::new(runner)
+            .args(["--apptype", "widget"])
+            .arg(&file)
+            .env("QT_QUICK_CONTROLS_STYLE", "Basic")
+            .spawn();
+        match child {
+            Ok(mut c) => {
+                lock.set_len(0)?;
+                lock.rewind()?;
+                write!(lock, "{}", c.id())?;
+                c.wait()?;
+                return Ok(());
+            }
+            Err(e) => tried = format!("{runner}: {e}"),
+        }
+    }
+    bail!("can't open the window ({tried}). Install it with: sudo pacman -S qt6-declarative")
+}
+
+fn quit(p: &Paths) -> Result<()> {
+    off(p)?;
+    // Only a window that is really open holds the lock.
+    if let Ok(f) = fs::File::open(p.app_lock())
+        && f.try_lock().is_err()
+        && let Ok(pid) = fs::read_to_string(p.app_lock())
+        && pid.parse::<u32>().is_ok_and(|n| n > 1)
+    {
+        let _ = Command::new("kill").arg(&pid).status();
+    }
+    Ok(())
+}
+
+fn library(p: &Paths, opt: &Options) -> Library {
+    let folder = opt
+        .walls
+        .clone()
+        .unwrap_or_else(|| p.pictures().join("Wallpapers"));
+    Library::new(folder, p.cache.join("fresnel"))
+}
+
+/// Everything about the wallpaper library.
+fn wall(p: &Paths, args: &[&str]) -> Result<()> {
+    let mut opt: Options = read_json(&p.options())?.unwrap_or_default();
+    let lib = library(p, &opt);
+    let now = || plasma::wallpaper().ok();
+    if lib.walls().is_empty() && !matches!(args, ["scan" | "folder", ..]) {
+        lib.scan()?;
+    }
+    let pick = match args {
+        ["scan"] => {
+            let t = Instant::now();
+            let r = lib.scan()?;
+            println!(
+                "{} wallpapers in {}: {} new, {} gone ({:.1}s)",
+                r.total,
+                lib.folder.display(),
+                r.added,
+                r.removed,
+                t.elapsed().as_secs_f32()
+            );
+            for f in r.unreadable {
+                println!("! can't read {}", f.display());
+            }
+            return Ok(());
+        }
+        ["list"] => {
+            let now = now();
+            for w in lib.walls() {
+                let mark = if Some(&w.path) == now.as_ref() {
+                    "*"
+                } else {
+                    " "
+                };
+                let shown = w.path.strip_prefix(&lib.folder).unwrap_or(&w.path);
+                println!("{mark} {:>4}x{:<4}  {}", w.width, w.height, shown.display());
+            }
+            return Ok(());
+        }
+        // For the picker: everything it needs in one go.
+        ["list", "--json"] => {
+            let walls: Vec<_> = lib
+                .walls()
+                .iter()
+                .map(|w| {
+                    let c = Palette::new(w.seed, opt.mode);
+                    serde_json::json!({
+                        "path": w.path, "thumb": w.thumb, "width": w.width, "height": w.height,
+                        "hue": w.seed.hue, "accent": c.accent.hex(), "on_accent": c.on_accent.hex(), "text": c.text.hex(), "window": c.window.hex(),
+                    })
+                })
+                .collect();
+            println!(
+                "{}",
+                serde_json::json!({ "folder": lib.folder, "current": now(), "walls": walls })
+            );
+            return Ok(());
+        }
+        ["folder"] => {
+            println!("{}", lib.folder.display());
+            return Ok(());
+        }
+        ["folder", dir] => {
+            let dir = fs::canonicalize(dir).with_context(|| format!("no folder at {dir}"))?;
+            opt.walls = Some(dir);
+            let r = library(p, &opt).scan()?;
+            write_json(&p.options(), &opt)?;
+            println!("{} wallpapers found", r.total);
+            if p.saved().exists() {
+                // The follower watches the old folder until it starts again.
+                let _ = systemctl(&["restart", UNIT]);
+            }
+            return Ok(());
+        }
+        ["set", what] => lib.find(what)?,
+        ["next"] => lib.neighbour(now().as_deref(), 1)?,
+        ["previous"] => lib.neighbour(now().as_deref(), -1)?,
+        ["random"] => lib.surprise(now().as_deref())?,
+        _ => bail!("I don't know that wallpaper command\n\n{HELP}"),
+    };
+    let _l = lock(p)?;
+    if p.saved().exists() {
+        if opt.wallpaper.take().is_some() {
+            // Choosing a wallpaper means its colours too, not a fixed picture's.
+            write_json(&p.options(), &opt)?;
+        }
+        apply_wall(p, true, Some(&pick))?;
+    } else {
+        plasma::hang(&pick.path)?;
+    }
+    println!(
+        "{}",
+        pick.path.file_name().unwrap_or_default().to_string_lossy()
+    );
+    Ok(())
 }
 
 /// Undo everything. Works without a desktop too (from a text console).
@@ -449,7 +699,8 @@ fn restore(p: &Paths, before: &Before) -> Result<()> {
     }
     let _ = fs::remove_file(p.active());
     // Kept, not deleted: a spare copy of your look costs nothing.
-    fs::rename(p.saved(), p.state.join("before.last.json"))?;
+    let _ = fs::rename(p.saved(), p.state.join("before.last.json"));
+    let _ = fs::remove_file(spare(&p.saved()));
     Ok(())
 }
 
@@ -504,28 +755,12 @@ fn dress(p: &Paths, opt: &Options) -> Result<()> {
     Ok(())
 }
 
-/// The pane lives in the top-left corner, so KWin's own action there rests.
-fn corner_off(p: &Paths) -> Result<()> {
-    let Some(mut saved) = read_json::<bar::Saved>(&p.bar())? else {
-        return Ok(());
-    };
-    if saved.corner.is_some() {
-        return Ok(());
-    }
-    let mut k = Ini::load(&p.kwin())?;
-    saved.corner = Some(bar::borrow_corner(&mut k));
-    write_json(&p.bar(), &saved)?;
-    k.save(&p.kwin())?;
-    plasma::reload_kwin()
-}
-
 /// Swap the taskbar for the islands and dock. Any failure puts it back.
 fn bar_on(p: &Paths, opt: &Options) -> Result<()> {
     if let Some(saved) = read_json::<bar::Saved>(&p.bar())? {
-        if saved.layout < bar::LAYOUT {
+        if saved.layout < bar::LAYOUT || saved.version != VERSION {
             bar_rearrange(p, saved)?;
         }
-        corner_off(p)?;
         return dress(p, opt);
     }
     if !plasma::shell_running() {
@@ -537,7 +772,9 @@ fn bar_on(p: &Paths, opt: &Options) -> Result<()> {
     })?;
     let swap = || -> Result<bar::Saved> {
         let (mut a, mut v) = (Ini::load(&p.applets())?, Ini::load(&p.views())?);
-        let mut saved = bar::install(&mut a, &mut v);
+        let mine = read_json(&p.mine()).ok().flatten();
+        let mut saved = bar::install(&mut a, &mut v, plasma::has_widget(bar::DASH), mine);
+        saved.version = VERSION.into();
         saved.style = style.clone();
         // Plain copies too, in case anyone ever needs to look by hand.
         for (from, to) in [
@@ -549,14 +786,13 @@ fn bar_on(p: &Paths, opt: &Options) -> Result<()> {
             }
         }
         // The way back is on disk before anything changes.
-        write_json(&p.bar(), &saved)?;
+        write_twice(&p.bar(), &saved)?;
         a.save(&p.applets())?;
         v.save(&p.views())?;
         Ok(saved)
     };
     let done = swap().and_then(|saved| {
         pane::write(&p.pane(), &std::env::current_exe()?)?;
-        corner_off(p)?;
         dress(p, opt)?;
         plasma::start_shell()?;
         plasma::wait_for_panels(&saved.ours)
@@ -564,10 +800,23 @@ fn bar_on(p: &Paths, opt: &Options) -> Result<()> {
     if let Err(e) = done {
         if p.bar().exists() {
             bar_off(p).context("and putting the old taskbar back failed; run `fresnel off`")?;
+            // Whatever didn't start shouldn't be tried again next time.
+            let _ = fs::remove_file(p.mine());
         } else {
             plasma::start_shell()?;
         }
         return Err(e.context("Your old taskbar is back, because the new one didn't start"));
+    }
+    Ok(())
+}
+
+/// Up to layout 6 the pane sat in the top-left corner and KWin's action there rested.
+fn corner_back(p: &Paths, saved: &bar::Saved) -> Result<()> {
+    if let Some(corner) = &saved.corner {
+        let mut k = Ini::load(&p.kwin())?;
+        bar::return_corner(&mut k, corner);
+        k.save(&p.kwin())?;
+        let _ = plasma::reload_kwin();
     }
     Ok(())
 }
@@ -584,14 +833,20 @@ fn bar_rearrange(p: &Paths, mut saved: bar::Saved) -> Result<()> {
     let (old_a, old_v) = (Ini::load(&p.applets())?, Ini::load(&p.views())?);
     let swap = |saved: &mut bar::Saved| -> Result<()> {
         let (mut a, mut v) = (old_a.clone(), old_v.clone());
-        bar::rearrange(&mut a, &mut v, saved);
+        let dash = plasma::has_widget(bar::DASH);
+        if saved.layout < bar::LAYOUT {
+            bar::rearrange(&mut a, &mut v, saved, dash);
+        } else if saved.shape.is_empty() {
+            saved.shape = bar::plain_shape(dash);
+        }
+        saved.version = VERSION.into();
         pane::write(&p.pane(), &std::env::current_exe()?)?;
         a.save(&p.applets())?;
         v.save(&p.views())?;
-        write_json(&p.bar(), saved)?;
+        write_twice(&p.bar(), saved)?;
         if live {
             plasma::start_shell()?;
-            plasma::wait_for_panels(&saved.ours)?;
+            plasma::wait_for_panels(&bar::still_there(&Ini::load(&p.applets())?, &saved.ours))?;
         }
         Ok(())
     };
@@ -607,13 +862,19 @@ fn bar_rearrange(p: &Paths, mut saved: bar::Saved) -> Result<()> {
         }
         return Err(e.context("The new arrangement didn't start, so the previous one is back"));
     }
+    corner_back(p, &saved)?;
+    saved.corner = None;
+    write_twice(&p.bar(), &saved)?;
     Ok(())
 }
 
 /// Bring the old taskbar back. Works from a text console too.
 fn bar_off(p: &Paths) -> Result<()> {
-    let Some(saved) = read_json::<bar::Saved>(&p.bar())? else {
+    if !p.bar().exists() && !spare(&p.bar()).exists() {
         return Ok(());
+    }
+    let Some(saved) = read_either::<bar::Saved>(&p.bar()) else {
+        return standard_bar(p);
     };
     let live = plasma::shell_running();
     if live {
@@ -621,7 +882,8 @@ fn bar_off(p: &Paths) -> Result<()> {
     }
     let put_back = (|| -> Result<()> {
         let (mut a, mut v) = (Ini::load(&p.applets())?, Ini::load(&p.views())?);
-        bar::remove(&mut a, &mut v, &saved);
+        let mine = bar::remove(&mut a, &mut v, &saved);
+        write_json(&p.mine(), &mine)?;
         a.save(&p.applets())?;
         v.save(&p.views())?;
         let ours = Ini::load(&p.plasmarc())?
@@ -640,20 +902,38 @@ fn bar_off(p: &Paths) -> Result<()> {
             t.save(&p.plasmarc())?;
             let _ = fs::remove_dir_all(p.style(&ours));
         }
-        if let Some(corner) = &saved.corner {
-            let mut k = Ini::load(&p.kwin())?;
-            bar::return_corner(&mut k, corner);
-            k.save(&p.kwin())?;
-            let _ = plasma::reload_kwin();
-        }
+        corner_back(p, &saved)?;
         let _ = fs::remove_dir_all(p.pane());
-        fs::rename(p.bar(), p.state.join("bar.last.json"))?;
+        let _ = fs::rename(p.bar(), p.state.join("bar.last.json"));
+        let _ = fs::remove_file(spare(&p.bar()));
         Ok(())
     })();
     if live {
         plasma::start_shell()?;
     }
     put_back
+}
+
+/// The note about the old taskbar is lost: give KDE's standard one.
+fn standard_bar(p: &Paths) -> Result<()> {
+    plasma::standard_panel()?;
+    let _ = plasma::set_style("default");
+    let mut t = Ini::load(&p.plasmarc())?;
+    if let Some(ours) = t
+        .get("[Theme]", "name")
+        .filter(|n| n.starts_with("fresnel-"))
+    {
+        let _ = fs::remove_dir_all(p.style(&ours));
+    }
+    t.unset("[Theme]", "name");
+    if t.group_lines("[Theme]").is_some_and(|l| l.is_empty()) {
+        t.put_group("[Theme]", None);
+    }
+    t.save(&p.plasmarc())?;
+    let _ = fs::remove_dir_all(p.pane());
+    let _ = fs::remove_file(p.bar());
+    let _ = fs::remove_file(spare(&p.bar()));
+    Ok(())
 }
 
 fn systemctl(args: &[&str]) -> Result<()> {
@@ -665,11 +945,30 @@ fn systemctl(args: &[&str]) -> Result<()> {
 fn on(p: &Paths) -> Result<()> {
     {
         let _l = lock(p)?;
-        let fresh = !p.saved().exists();
-        if fresh {
-            write_json(&p.saved(), &Before::capture(p)?)?;
+        let saved = read_either::<Before>(&p.saved());
+        let fresh = saved.is_none() && !wearing(p)?;
+        match saved {
+            None if fresh => write_twice(&p.saved(), &Before::capture(p)?)?,
+            // The old look is lost, so going back means KDE's defaults.
+            None => write_twice(&p.saved(), &Before::kde_defaults())?,
+            // Saves from before 0.9 don't know the wallpaper yet.
+            Some(mut b) if b.walls.is_none() => {
+                b.walls = plasma::hung().ok();
+                write_twice(&p.saved(), &b)?;
+            }
+            Some(b) => write_twice(&p.saved(), &b)?,
         }
-        if let Err(e) = apply(p, true) {
+        let mut opt: Options = read_json(&p.options())?.unwrap_or_default();
+        if opt.pause_skwd {
+            skwd_pause(p);
+        }
+        // Coming back: the wallpaper you last had with Fresnel.
+        let last = fresh
+            .then(|| read_json::<PathBuf>(&p.last_wall()).ok().flatten())
+            .flatten()
+            .filter(|_| opt.wallpaper.take().is_none())
+            .and_then(|w| library(p, &opt).find(&w.to_string_lossy()).ok());
+        if let Err(e) = apply_wall(p, true, last.as_ref()) {
             if fresh {
                 let before: Before = read_json(&p.saved())?.context("saved look vanished")?;
                 restore(p, &before).context("and undoing it failed too; run `fresnel off`")?;
@@ -709,18 +1008,80 @@ fn on(p: &Paths) -> Result<()> {
     Ok(())
 }
 
+/// Is any part of our look on this desktop?
+fn wearing(p: &Paths) -> Result<bool> {
+    let ours = |v: Option<String>| v.is_some_and(|v| v.to_lowercase().contains("fresnel"));
+    Ok(p.bar().exists()
+        || ours(Ini::load(&p.globals())?.get("[General]", "ColorScheme"))
+        || ours(Ini::load(&p.kwin())?.get(DECO, "theme")))
+}
+
 fn off(p: &Paths) -> Result<()> {
     let _ = systemctl(&["disable", "--now", UNIT]);
     let _l = lock(p)?;
-    let Some(before) = read_json::<Before>(&p.saved())? else {
+    let saved = read_either::<Before>(&p.saved());
+    if saved.is_none() && !p.saved().exists() && !wearing(p)? {
         println!("Already off.");
         return Ok(());
-    };
+    }
+    let lost = saved.is_none();
+    let before = saved.unwrap_or_else(Before::kde_defaults);
+    if let Ok(w) = plasma::wallpaper() {
+        write_json(&p.last_wall(), &w)?;
+    }
+    if let Some(walls) = &before.walls
+        && plasma::rehang(walls).is_err()
+    {
+        rehang_file(p, walls)?;
+    }
     bar_off(p).context("bringing the old taskbar back")?;
     restore(p, &before)?;
     let _ = fs::remove_file(p.config.join("systemd/user").join(UNIT));
-    println!("Glass is off. Your old look is back.");
+    if p.skwd().exists() {
+        let _ = systemctl(&["enable", "--now", SKWD]);
+        let _ = fs::remove_file(p.skwd());
+    }
+    println!(
+        "Glass is off. {}",
+        if lost {
+            "The note about your old look was lost, so KDE's own look is on."
+        } else {
+            "Your old look is back."
+        }
+    );
     Ok(())
+}
+
+/// Without a running shell (text console), its file is the place.
+fn rehang_file(p: &Paths, walls: &[plasma::Hung]) -> Result<()> {
+    if plasma::shell_running() {
+        return Ok(());
+    }
+    let mut a = Ini::load(&p.applets())?;
+    for w in walls {
+        let root = format!("[Containments][{}]", w.id);
+        if a.group_lines(&root).is_none() {
+            continue;
+        }
+        a.set(&root, "wallpaperplugin", &w.plugin);
+        let page = format!("{root}[Wallpaper][org.kde.image][General]");
+        if w.image.is_empty() {
+            a.unset(&page, "Image");
+        } else {
+            a.set(&page, "Image", &w.image);
+        }
+    }
+    a.save(&p.applets())
+}
+
+fn skwd_active() -> bool {
+    systemctl(&["is-enabled", SKWD]).is_ok()
+}
+
+fn skwd_pause(p: &Paths) {
+    if skwd_active() && systemctl(&["disable", "--now", SKWD]).is_ok() {
+        let _ = write_atomic(&p.skwd(), b"");
+    }
 }
 
 fn refresh(p: &Paths) -> Result<()> {
@@ -781,10 +1142,105 @@ fn colours_are_ours(p: &Paths) -> Result<bool> {
 const GUARD: Duration = Duration::from_secs(60);
 const REPAIRS: u8 = 3;
 
+/// Keeps the library fresh: reads new pictures shortly after they arrive.
+fn tend_library(lib: &Library) -> Result<()> {
+    use inotify::{Inotify, WatchMask};
+    let mask = WatchMask::CLOSE_WRITE
+        | WatchMask::MOVED_TO
+        | WatchMask::MOVED_FROM
+        | WatchMask::DELETE
+        | WatchMask::CREATE;
+    let mut buf = [0u8; 8192];
+    loop {
+        // Watched afresh each time, so new folders are covered too.
+        let mut ino = Inotify::init()?;
+        ino.watches().add(&lib.folder, mask)?;
+        let mut dirs = vec![(lib.folder.clone(), 4u8)];
+        while let Some((d, depth)) = dirs.pop() {
+            for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+                if depth > 0
+                    && e.path().is_dir()
+                    && !e.file_name().to_string_lossy().starts_with('.')
+                {
+                    let _ = ino.watches().add(e.path(), mask);
+                    dirs.push((e.path(), depth - 1));
+                }
+            }
+        }
+        let r = lib.scan()?;
+        if r.added + r.removed > 0 {
+            println!(
+                "wallpaper library: {} pictures, {} new, {} gone",
+                r.total, r.added, r.removed
+            );
+        }
+        ino.read_events_blocking(&mut buf)?.for_each(drop);
+        // A download or a copied folder arrives in pieces.
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+/// The first login after a Plasma update: if no panel shows up at all, don't
+/// leave you with an empty screen.
+fn check_login(note: &Path) {
+    let Ok(out) = Command::new("plasmashell").arg("--version").output() else {
+        return;
+    };
+    let version = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let last = fs::read_to_string(note).unwrap_or_default();
+    if version.is_empty() || version == last {
+        return;
+    }
+    let (rounds, pause) = match std::env::var_os("FRESNEL_TEST_FAST") {
+        Some(_) => (4, 500),
+        None => (40, 3000),
+    };
+    for _ in 0..rounds {
+        if plasma::panel_count().is_ok_and(|n| n > 0) {
+            let _ = write_atomic(note, version.as_bytes());
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(pause));
+    }
+    if last.is_empty() {
+        return;
+    }
+    eprintln!("no panels after the update to {version}, going back to the old look");
+    let off = match step_outside(&["off".to_owned()]) {
+        Ok(false) => std::env::current_exe()
+            .and_then(|me| Command::new(me).arg("off").status())
+            .is_ok_and(|s| s.success()),
+        done => done.is_ok(),
+    };
+    if off {
+        let _ = plasma::notify(
+            "Your old desktop is back",
+            "Fresnel's panels didn't start after a Plasma update, so it switched itself off.",
+        );
+    }
+}
+
 /// Sleeps until Plasma or skwd writes down a new wallpaper. No polling.
 fn watch(p: &Paths) -> Result<()> {
     use inotify::{Inotify, WatchMask};
     let _remote = listen().inspect_err(|e| eprintln!("the tiling shortcut won't work: {e:#}"));
+    let opt: Options = read_json(&p.options())?.unwrap_or_default();
+    let lib = library(p, &opt);
+    std::thread::spawn(move || {
+        if let Err(e) = tend_library(&lib) {
+            eprintln!("not watching the wallpaper folder: {e:#}");
+        }
+    });
+    if p.bar().exists() {
+        let note = p.state.join("plasma-version");
+        std::thread::spawn(move || check_login(&note));
+    } else {
+        std::thread::spawn(|| {
+            if let Err(e) = tray::show() {
+                eprintln!("no tray icon: {e:#}");
+            }
+        });
+    }
     let mut ino = Inotify::init()?;
     let mask = WatchMask::CLOSE_WRITE | WatchMask::MOVED_TO;
     ino.watches()
@@ -866,6 +1322,12 @@ fn status(p: &Paths) -> Result<()> {
             if p.bar().exists() { "on" } else { "off" }
         );
     }
+    let lib = library(p, &opt);
+    println!(
+        "Wallpapers: {} in {}",
+        lib.walls().len(),
+        lib.folder.display()
+    );
     println!("Tiling: {}", if opt.tiling { "on" } else { "off" });
     println!(
         "Inside of apps: {}",
@@ -914,8 +1376,17 @@ fn state(p: &Paths) -> Result<()> {
             "glass": opt.glass,
             "apps": p.frost().exists(),
             "tiling": opt.tiling,
+            "panels": p.bar().exists(),
             "wallpaper": opt.wallpaper.unwrap_or_default(),
             "source": active.wallpaper,
+            // Only worth a switch if skwd is installed.
+            "skwd": if systemctl(&["cat", SKWD]).is_err() {
+                "none"
+            } else if opt.pause_skwd {
+                "paused"
+            } else {
+                "running"
+            },
         })
     );
     Ok(())
@@ -923,14 +1394,15 @@ fn state(p: &Paths) -> Result<()> {
 
 /// Commands that restart Plasma's shell must not be the shell's own children,
 /// or systemd stops them halfway along with it. The pane's commands are, so
-/// hand those over to systemd to run on their own.
+/// hand those over to systemd to run on their own. The same goes for our own
+/// background service, which `off` stops.
 fn step_outside(args: &[String]) -> Result<bool> {
     let restarts = matches!(
         args.first().map(String::as_str),
-        Some("on" | "off" | "toggle")
+        Some("on" | "off" | "quit" | "toggle" | "app")
     ) || args.get(1).is_some_and(|a| a == "panels");
     let inside = fs::read_to_string("/proc/self/cgroup")
-        .is_ok_and(|c| c.contains("plasma-plasmashell.service"))
+        .is_ok_and(|c| c.contains("plasma-plasmashell.service") || c.contains(UNIT))
         || std::env::var_os("FRESNEL_TEST_INSIDE").is_some();
     if !restarts || !inside {
         return Ok(false);
@@ -961,7 +1433,10 @@ fn set(p: &Paths, key: &str, value: &str) -> Result<()> {
             write_json(&p.options(), &o)?;
             if p.saved().exists() {
                 let _l = lock(p)?;
-                return if o.panels { bar_on(p, &o) } else { bar_off(p) };
+                let done = if o.panels { bar_on(p, &o) } else { bar_off(p) };
+                // The follower shows a tray icon when our top bar doesn't.
+                let _ = systemctl(&["restart", UNIT]);
+                return done;
             }
         }
         ("apps", "on" | "off") => {
@@ -974,6 +1449,17 @@ fn set(p: &Paths, key: &str, value: &str) -> Result<()> {
             if o.apps && !plasma::has_kvantum() {
                 bail!("Kvantum is missing. Install it with: sudo pacman -S kvantum");
             }
+        }
+        ("skwd", "pause" | "keep") => {
+            o.pause_skwd = value == "pause";
+            write_json(&p.options(), &o)?;
+            if p.saved().exists() && o.pause_skwd {
+                skwd_pause(p);
+            } else if p.skwd().exists() {
+                systemctl(&["enable", "--now", SKWD])?;
+                fs::remove_file(p.skwd())?;
+            }
+            return Ok(());
         }
         ("tiling", "on" | "off" | "toggle") => {
             o.tiling = if value == "toggle" {
@@ -1018,6 +1504,7 @@ fn run() -> Result<()> {
     match a[..] {
         ["on"] => on(&p),
         ["off"] => off(&p),
+        ["quit"] => quit(&p),
         ["toggle"] => {
             if p.saved().exists() {
                 off(&p)
@@ -1027,9 +1514,11 @@ fn run() -> Result<()> {
         }
         ["refresh"] => refresh(&p),
         ["status"] => status(&p),
+        ["app"] => app(&p),
         ["state"] => state(&p),
         ["watch"] => watch(&p),
         ["set", k, v] => set(&p, k, v),
+        ["wall", ref rest @ ..] => wall(&p, rest),
         // Draws the skin into a folder without touching the desktop.
         ["render", wall, mode, dir] => {
             let mode = if mode == "light" {
