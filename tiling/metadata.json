@@ -1,0 +1,15 @@
+{
+    "KPackageStructure": "KWin/Script",
+    "KPlugin": {
+        "Authors": [{ "Name": "Romi and Mithra" }],
+        "Category": "Window Management",
+        "Description": "Shares the screen between windows, only while you want it to",
+        "EnabledByDefault": false,
+        "Id": "fresnel-tiling",
+        "License": "MIT",
+        "Name": "Fresnel tiling",
+        "Version": "0.5.0"
+    },
+    "X-Plasma-API": "javascript",
+    "X-Plasma-MainScript": "code/main.js"
+}
