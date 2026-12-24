@@ -109,7 +109,7 @@ fn stroke(d: &str, colour: &str, alpha: f32) -> String {
     )
 }
 
-fn art(p: &Palette, glass: u8) -> String {
+fn art(p: &Palette, pane: f32) -> String {
     let (text, dim, accent, on) = (
         p.text.hex(),
         p.text_dim.hex(),
@@ -123,10 +123,8 @@ fn art(p: &Palette, glass: u8) -> String {
         p.window.hex(),
     );
     let (t, a) = (text.as_str(), accent.as_str());
-    let g = f32::from(glass.min(100)) / 100.0;
-    // Text sits right on this, so it never gets as clear as a title bar.
-    let pane = (1.0 - g * 0.7).max(0.58);
-    let popup = 1.0 - g * 0.3;
+    // Menus open over text, so their glass stays thicker.
+    let popup = 1.0 - (1.0 - pane) * 0.35;
     let mut s = Sheet {
         out: String::new(),
         x: 0.0,
@@ -191,6 +189,9 @@ fn art(p: &Palette, glass: u8) -> String {
     s.boxed("f-done-disabled", 2.0, (t, 0.3), none);
     s.boxed("f-focus", 5.0, none, (a, 0.7));
     s.boxed("f-focus-normal", 5.0, none, (a, 0.7));
+    s.boxed("f-button-focus", 5.0, none, (a, 0.8));
+    // Without one of its own, Kvantum puts a grey corner on the main button.
+    s.glyph("button-default-indicator", "");
 
     // Arrows and tree markers
     for (state, c, al) in [
@@ -391,7 +392,7 @@ fn config(p: &Palette) -> String {
             }
         );
     };
-    sec("PanelButtonCommand", base);
+    sec("PanelButtonCommand", base + "focusFrame=true\n");
     sec("PanelButtonTool", frame("f-button", 5));
     sec("ToolbarButton", frame("f-tool", 5));
     sec("ComboBox", margin(1, 3));
@@ -527,8 +528,8 @@ fn config(p: &Palette) -> String {
 }
 
 /// `dir` is a folder in ~/.config/Kvantum whose name is `name`.
-pub fn write(dir: &Path, name: &str, p: &Palette, glass: u8) -> Result<()> {
-    write_atomic(&dir.join(format!("{name}.svg")), art(p, glass).as_bytes())?;
+pub fn write(dir: &Path, name: &str, p: &Palette, pane: f32) -> Result<()> {
+    write_atomic(&dir.join(format!("{name}.svg")), art(p, pane).as_bytes())?;
     write_atomic(&dir.join(format!("{name}.kvconfig")), config(p).as_bytes())
 }
 

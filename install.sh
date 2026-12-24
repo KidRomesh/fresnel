@@ -1,45 +1,32 @@
 #!/usr/bin/env bash
-# Builds Fresnel and puts it in ~/.local/bin. Changes nothing about your desktop.
+# For Fedora, and wherever there is no package: builds Fresnel and puts it in ~/.local. Changes nothing about your desktop.
+# On Arch the package is better, see README.md.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
+if command -v dnf >/dev/null; then
+    need=(cargo gcc aurorae kvantum kdeplasma-addons plasma5support qt6-qtdeclarative-devel curl)
+    if ! rpm -q "${need[@]}" >/dev/null 2>&1; then
+        echo "==> dnf shows what it will install and asks first."
+        sudo dnf install --skip-unavailable "${need[@]}"
+    fi
+fi
 if ! command -v cargo >/dev/null; then
-    echo "Rust is missing. Run: sudo pacman -S --needed rust aurorae"
+    echo "Rust is missing. On Arch: sudo pacman -S --needed rust aurorae kvantum kdeplasma-addons qt6-declarative"
     exit 1
 fi
 cargo build --release --locked
 bin="$HOME/.local/bin/fresnel"
 apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-install -Dm755 target/release/fresnel "$bin"
+# Beside it first: a running program can't be written over.
+install -Dm755 target/release/fresnel "$bin.new"
+mv "$bin.new" "$bin"
 mkdir -p "$apps"
 icons="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
 install -Dm644 app/fresnel.svg "$icons/fresnel.svg"
+install -Dm644 -t "${XDG_DATA_HOME:-$HOME/.local/share}/fresnel/wallpapers" wallpapers/*.jpg
 # Older versions had an on/off entry; the app replaces it.
 rm -f "$apps/fresnel.desktop"
 # This exact name lets the dock match the window to its icon.
-cat > "$apps/org.fresnel.qml.desktop" <<D
-[Desktop Entry]
-Type=Application
-Name=Fresnel
-Comment=Wallpapers, glass and colours
-Exec="$bin" app
-Icon=fresnel
-Categories=Settings;
-Keywords=wallpaper;theme;glass;colour;
-Actions=next;random;toggle;
-
-[Desktop Action next]
-Name=Next wallpaper
-Exec="$bin" wall next
-
-[Desktop Action random]
-Name=Surprise wallpaper
-Exec="$bin" wall random
-
-[Desktop Action toggle]
-Name=Glass on or off
-Exec="$bin" toggle
-D
+sed "s|^Exec=fresnel|Exec=\"$bin\"|" app/org.fresnel.qml.desktop > "$apps/org.fresnel.qml.desktop"
 if command -v kbuildsycoca6 >/dev/null; then kbuildsycoca6 >/dev/null 2>&1 || true; fi
-echo "Installed. Check it first:  ~/.local/bin/fresnel status"
-echo "Then switch it on:          ~/.local/bin/fresnel on"
-echo "The app is called Fresnel in your launcher."
+echo "Installed. Open Fresnel from your launcher; it switches on by itself the first time."

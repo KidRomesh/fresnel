@@ -1,0 +1,39 @@
+# Push a tag like v1.3.0 and this makes the Arch package and the release.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - name: Tools
+        run: pacman -Syu --noconfirm --needed git rust github-cli
+      - uses: actions/checkout@v4
+      - name: The tag and the version agree
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - name: Tests
+        run: cargo test --release --locked
+      - name: Package
+        run: |
+          bash packaging/make.sh
+          useradd -m builder
+          mkdir /tmp/pkg
+          cp packaging/PKGBUILD /tmp/pkg/
+          bash dist/fresnel-*-setup.sh --unpack /tmp/src
+          tar -czf "/tmp/pkg/fresnel-${GITHUB_REF_NAME#v}.tar.gz" -C /tmp/src fresnel
+          chown -R builder /tmp/pkg
+          # Only compiling: what Fresnel needs at run time isn't needed here.
+          su builder -c 'cd /tmp/pkg && PKGDEST=/tmp/pkg makepkg --nodeps'
+          mv /tmp/pkg/*.pkg.tar.zst dist/
+          (cd dist && sha256sum * > SHA256SUMS)
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          awk -v v="## ${GITHUB_REF_NAME#v}" 'index($0, v) == 1 {on=1; next} /^## / {on=0} on' CHANGELOG.md > /tmp/notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --title "Fresnel ${GITHUB_REF_NAME#v}" --notes-file /tmp/notes.md

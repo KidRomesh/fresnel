@@ -2,93 +2,87 @@
 
 **Ricing for dummies, but with a vision.**
 
-A glass skin for KDE Plasma 6 that follows your wallpaper. One switch turns it on; the same switch puts your old look back.
+A glass layer for KDE Plasma 6 that follows your wallpaper: colours, title bars, panels, widgets. One switch turns it on. The same switch gives you your old desktop back, exactly.
+
+![The widgets and the tray menu](docs/widgets.png)
+
+*Pictures drawn with sample numbers by Fresnel's test tools.*
 
 (Snell's law says how light bends through glass. Fresnel's equations say how much reflects off it.)
 
-## Install (Arch)
+## Install
+
+For Plasma 6 on Wayland.
+
+**Arch and its relatives:** download the `.pkg.tar.zst` from the releases page, then:
 
 ```
-sudo pacman -S --needed rust aurorae kvantum kdeplasma-addons qt6-declarative
-./install.sh
-~/.local/bin/fresnel status
-~/.local/bin/fresnel on
+sudo pacman -U ./fresnel-*.pkg.tar.zst
 ```
 
-## Commands
+pacman brings everything it needs. Open **Fresnel** from your launcher and it switches on by itself, the first time only. Esc hides the window; the tray icon brings it back.
 
-| Command | What it does |
-|---|---|
-| `fresnel on` | Saves your current look, then switches to glass |
-| `fresnel off` | Puts everything back |
-| `fresnel toggle` | On if off, off if on |
-| `fresnel refresh` | Reads the wallpaper again now |
-| `fresnel status` | Shows what is on and what needs attention |
-| `fresnel set mode dark` or `light` | Theme brightness |
-| `fresnel set glass 0-100` | 0 is solid title bars, 100 is almost clear (default 45) |
-| `fresnel set panels on` or `off` | Top islands and dock, or your own taskbar |
-| `fresnel set apps on` or `off` | Frost inside Dolphin, Kate and other KDE apps |
-| `fresnel set tiling on` or `off` | Windows share the screen (Meta+Shift+T does the same) |
-| `fresnel quit` | Put everything back and close the window |
-| `fresnel set skwd pause` or `keep` | Stop skwd changing your wallpaper at login. Quitting brings it back |
-| `fresnel app` | Open the window: wallpapers on a curved shelf, and every switch. It is in the launcher as "Fresnel" |
-| `fresnel wall set NAME` | Hang a wallpaper by name, part of a name, or path. The colours change with it |
-| `fresnel wall next`, `previous`, `random` | Step through the library |
-| `fresnel wall list`, `scan` | Show the library, or look for new pictures now |
-| `fresnel wall folder DIR` | Use another folder (default `~/Pictures/Wallpapers`) |
-| `fresnel set wallpaper FILE` or `auto` | Take colours from one picture, or follow the desktop |
+**Fedora (new, please report):** run the release's setup file as yourself. It builds Fresnel into your home folder, for your account only.
 
-## The app and the tray icon
+```
+bash fresnel-*-setup.sh
+```
 
-**Fresnel** in your launcher opens the app: every wallpaper, and every switch. Drag any empty spot to move the window, press Esc to close it. The prism in the system tray holds the quick switches; middle-click it to open the app.
+The same file builds the package from source on Arch.
 
-**Quit Fresnel** in the tray brings your own desktop back: wallpaper, colours, panels and all. Fresnel remembers its side for next time. If the note about your old look is ever lost, you get KDE's defaults.
+**Leaving:** *Quit Fresnel* in the tray brings your own wallpaper, colours and panels back. `sudo pacman -Rs fresnel` uninstalls it, and does the same first if it was on.
 
-The tray and the dock hide by themselves: push the mouse against the top-right corner or the bottom edge.
+## What you get
 
-## Tiling
+![The wallpaper shelf, light](docs/wallpapers.png)
 
-Off by default. Switch it from the pane, the terminal or with Meta+Shift+T.
+- **Glass** that keeps the wallpaper's colours: airy in light mode, deep in dark mode, and never so clear that text stops being readable.
+- **Wallpapers** on a shelf. Hang one and everything takes its colours. Nine come along; add your own folder, pick by colour, mark favourites, or follow the sun: light by day, dark by night.
+- **Four layouts:** Islands (clock on top, tray and dock hide), Classic (one bar at the bottom), Side dock, and Focus (everything hides). Add panels and widgets of your own; each layout remembers them.
+- **Widgets:** vitals that slide out of the screen's edge, the weather, the sky, a sticky note. They sleep when you don't look.
+- **Scenes:** Work, Gaming, Night. One click in the tray, one click back.
+- **Tiling** when you want it (Meta+Shift+T).
 
-- One window alone keeps its own size. Two sit side by side; three make one big and two small; four or more make a grid.
-- Minimise one and the others fill in. Drop a window on another to swap them. Drag the middle edge to change the split.
-- Games, dialogs, mpv and small tools are left alone. The list is `LEAVE_ALONE` in `tiling/contents/code/main.js`.
-- Switching off puts every window back where it was.
+![The Look page, dark](docs/look.png)
+
+## Privacy
+
+Fresnel sends nothing anywhere, with one exception. The weather widget is off until you switch it on; then it asks [Open-Meteo.com](https://open-meteo.com/) for the weather, which means sending the coordinates of your town (or of your time zone's city, until you say where you are). Searching for a town sends its name there. Weather data by Open-Meteo.com, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Sun and moon are worked out on your machine.
+
+## Next to another shell
+
+Two shells can't share one desktop. If Caelestia, skwd, Waybar or another shell is running, Fresnel asks first. Say yes and the other one rests while Fresnel is on, and comes back when you switch Fresnel off, quit or uninstall it. Its settings are never touched. With the switch off, Fresnel only hangs wallpapers.
+
+On Hyprland and other compositors Fresnel can't run: it needs Plasma.
 
 ## If something looks wrong
 
-Run `~/.local/bin/fresnel off`. It also works from a text console (Ctrl+Alt+F3, log in, run it).
-Your saved look is in `~/.local/state/fresnel/before.json` while glass is on.
+Run `fresnel off`. It works from a text console too (Ctrl+Alt+F3, log in, run it). `fresnel status` says what needs attention, and `fresnel help` lists every command.
+
+While glass is on, your old look is in `~/.local/state/fresnel` (`before.json` and `bar.json`, each with a spare copy).
 
 ## What it changes
 
-- `~/.config/kdeglobals`: colours and accent only
-- `~/.config/kwinrc`: the window decoration group only
-- Adds a colour scheme, a title bar theme and a user service, all removed by `off`
+- `kdeglobals`: colours, accent and widget style. `kwinrc`: the window decoration and one script. `plasmarc`: the Plasma style.
+- Your panels (`plasma-org.kde.plasma.desktop-appletsrc`, `plasmashellrc`): saved word for word, and put back when you quit. Plasma's shell restarts for a moment when panels change; your windows stay open.
+- Two Kvantum themes, a colour scheme, a title bar theme, a few Plasma widgets and one user service. All go when you quit.
 
-- Swaps your taskbar for two top islands and a dock (`plasma-org.kde.plasma.desktop-appletsrc` and `plasmashellrc`, panels only). Your old panels are saved word for word in `~/.local/state/fresnel/bar.json` and come back with `off`. Panels you add or change while glass is on are kept too, and return the next time you switch it on.
-- Sets the Plasma style in `plasmarc`
-
-Plasma's shell restarts for a few seconds when the taskbar changes. Your open windows stay open.
-
-- Adds two Kvantum themes (`Fresnel`, `FresnelDark`) in `~/.config/Kvantum`, picks them in `kvantum.kvconfig` and sets the widget style in `kdeglobals`. Your own Kvantum choice comes back with `off`.
-- Adds a KWin script for tiling. KDE may keep a leftover entry for its shortcut in `kglobalshortcutsrc`; it does nothing.
-
-It needs no root, and it does not touch icons or fonts. Your old wallpaper comes back when you quit.
+It needs no root to run, and does not touch icons, fonts or your session.
 
 ## Limits
 
-- Apps already open when you first switch on turn see-through after you reopen them. Later colour changes reach them live.
-- System Settings, Discover and other QML apps keep a solid background. Video players and a few drawing apps are kept solid on purpose.
-- Apps that draw their own title bar (Brave, Chrome, Steam) keep theirs.
-- Video wallpapers have no still picture to read: use `fresnel set wallpaper FILE`.
-- Colours can take about 10 seconds to follow a change made in System Settings.
+- Apps that were open when you first switch on turn to glass after you reopen them.
+- Light bends only at the rim of the Fresnel window and the desktop widgets. Panels and other apps get KDE's own blur.
+- System Settings, Discover and other QML apps keep a solid background. Apps that draw their own title bar (Brave, Chrome, Steam) keep theirs.
+- Tray icons of Electron apps can't be tucked away from Fresnel; use the tray's own settings for those.
+- Made on one laptop and one screen. Reports from other machines are welcome.
 
-## Roadmap
+## Building
 
-1. Switch, palette, title bars (done)
-2. Top bar: date, weather, tray, Wi-Fi, Bluetooth, sound (done)
-3. Dock, minimise all and restore (done)
-4. Optional tiling (done)
-5. Clock, Raaga and weather cards
-6. Wallpaper scroller
+`cargo test`, `cargo build --release`. `install.sh` puts a build in `~/.local` without pacman. To release: set the version in `Cargo.toml` and `packaging/PKGBUILD`, write the changelog, push a tag like `v1.4.0`, and the GitHub Action makes the package.
+
+## About
+
+**The code was written with AI assistance (Claude).** The vision, the design decisions, the testing and every bug report came from a human who wanted ricing to be easy.
+
+MIT licence, see [LICENSE](LICENSE).

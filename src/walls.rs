@@ -48,6 +48,10 @@ pub struct Report {
 pub struct Library {
     pub folder: PathBuf,
     cache: PathBuf,
+    /// Fresnel's own pictures, if they are installed.
+    own: Option<PathBuf>,
+    /// Show them? They stay indexed either way, so switching is instant.
+    show_own: bool,
 }
 
 pub fn stamp(f: &Path) -> (u64, u64) {
@@ -135,7 +139,26 @@ fn read(path: &Path, stamp: (u64, u64), thumbs: &Path) -> Result<Wall> {
 
 impl Library {
     pub fn new(folder: PathBuf, cache: PathBuf) -> Self {
-        Library { folder, cache }
+        Library {
+            folder,
+            cache,
+            own: None,
+            show_own: false,
+        }
+    }
+
+    pub fn with_own(mut self, own: Option<PathBuf>, show: bool) -> Self {
+        self.own = own;
+        self.show_own = show;
+        self
+    }
+
+    pub fn has_own(&self) -> bool {
+        self.own.is_some()
+    }
+
+    fn is_own(&self, p: &Path) -> bool {
+        self.own.as_ref().is_some_and(|o| p.starts_with(o)) && !p.starts_with(&self.folder)
     }
 
     fn shelf(&self) -> Shelf {
@@ -152,13 +175,13 @@ impl Library {
         self.shelf()
             .walls
             .into_iter()
-            .filter(|w| w.path.starts_with(&self.folder))
+            .filter(|w| w.path.starts_with(&self.folder) || (self.show_own && self.is_own(&w.path)))
             .collect()
     }
 
     /// Bring the library up to date. Reads only what is new or changed.
     pub fn scan(&self) -> Result<Report> {
-        if !self.folder.is_dir() {
+        if !self.folder.is_dir() && !(self.show_own && self.has_own()) {
             bail!(
                 "there is no folder at {}\nChoose one with: fresnel wall folder DIR",
                 self.folder.display()
@@ -174,6 +197,9 @@ impl Library {
 
         let mut files = Vec::new();
         walk(&self.folder, DEPTH, &mut files);
+        if let Some(own) = self.own.as_ref().filter(|o| !o.starts_with(&self.folder)) {
+            walk(own, 0, &mut files);
+        }
         let (mut walls, mut broken, mut todo) = (Vec::new(), Vec::new(), Vec::new());
         for f in files {
             let s = stamp(&f);
@@ -206,15 +232,21 @@ impl Library {
         });
         let (fresh, failed) = done.into_inner().unwrap();
         let report = Report {
-            total: walls.len() + fresh.len(),
+            total: walls
+                .iter()
+                .chain(&fresh)
+                .filter(|w| self.show_own || !self.is_own(&w.path))
+                .count(),
             added: fresh.len(),
             removed: old.walls.iter().filter(|w| !w.path.exists()).count(),
             unreadable: failed.iter().map(|(p, _)| p.clone()).collect(),
         };
         walls.extend(fresh);
         broken.extend(failed);
+        // Your pictures first, then ours.
         walls.sort_by_cached_key(|w| {
             (
+                self.is_own(&w.path),
                 w.path
                     .file_name()
                     .map(|n| n.to_string_lossy().to_lowercase()),
@@ -239,6 +271,12 @@ impl Library {
 
     /// Find a picture by path, by file name, or by part of its name.
     pub fn find(&self, what: &str) -> Result<Wall> {
+        // Fresnel's own pictures move when it goes from your home to a package.
+        let gone = Path::new(what);
+        let what = match gone.file_name().and_then(|n| n.to_str()) {
+            Some(name) if gone.is_absolute() && !gone.exists() => name,
+            _ => what,
+        };
         if let Ok(full) = fs::canonicalize(what)
             && full.is_file()
         {
@@ -294,6 +332,17 @@ impl Library {
             None => 0,
         };
         Ok(all[i as usize].clone())
+    }
+
+    /// What to hang the very first time: your first picture, or our best one.
+    pub fn welcome(&self) -> Option<Wall> {
+        let all = self.walls();
+        let first = all.first()?;
+        if self.is_own(&first.path) {
+            let best = all.iter().find(|w| w.path.ends_with("Neon Coast.jpg"));
+            return best.or(Some(first)).cloned();
+        }
+        Some(first.clone())
     }
 
     /// Any one except the current.
@@ -364,6 +413,51 @@ mod tests {
 
         fs::write(l.cache.join("walls.json"), b"{damaged").unwrap();
         assert_eq!(l.scan().unwrap().added, 3);
+    }
+
+    #[test]
+    fn our_own_pictures_come_and_go() {
+        let l = setup("own");
+        let own = l.cache.parent().unwrap().join("ours");
+        fs::create_dir_all(&own).unwrap();
+        paint(&own.join("Neon Coast.jpg"), [200, 40, 120], 64, 40);
+        paint(&own.join("Aurora.jpg"), [40, 200, 120], 64, 40);
+        let with = |folder: &Path, show| {
+            Library::new(folder.to_owned(), l.cache.clone()).with_own(Some(own.clone()), show)
+        };
+        // Nothing of your own yet, not even a folder: ours is the welcome.
+        let nowhere = with(Path::new("/nonexistent"), true);
+        assert_eq!(nowhere.scan().unwrap().total, 2);
+        assert!(nowhere.welcome().unwrap().path.ends_with("Neon Coast.jpg"));
+        assert!(with(Path::new("/nonexistent"), false).scan().is_err());
+        // With pictures of yours, those come first.
+        paint(&l.folder.join("zebra.png"), [9, 9, 9], 30, 20);
+        assert_eq!(
+            with(&l.folder, true).scan().unwrap(),
+            Report {
+                total: 3,
+                added: 1,
+                ..Default::default()
+            }
+        );
+        assert!(
+            with(&l.folder, true)
+                .welcome()
+                .unwrap()
+                .path
+                .ends_with("zebra.png")
+        );
+        assert_eq!(with(&l.folder, true).walls().len(), 3);
+        assert_eq!(with(&l.folder, false).walls().len(), 1);
+        // Switching doesn't read anything again.
+        assert_eq!(
+            with(&l.folder, false).scan().unwrap(),
+            Report {
+                total: 1,
+                ..Default::default()
+            }
+        );
+        assert_eq!(with(&l.folder, true).walls().len(), 3);
     }
 
     #[test]

@@ -170,20 +170,25 @@ impl Palette {
         let s = |d: f32, l: f32| {
             Lch::new(
                 if dark { d } else { l },
-                if dark { tint } else { tint * 0.5 },
+                if dark { tint } else { tint * 0.8 },
                 h,
             )
             .rgb()
         };
 
-        let window = s(0.205, 0.955);
-        let window_alt = s(0.235, 0.93);
+        // The glass itself: enough of the wallpaper's colour not to look grey.
+        let sheet = |d: f32, l: f32| {
+            let c = if grey { 0.006 } else { tint * 1.9 };
+            Lch::new(if dark { d } else { l }, if dark { c } else { c * 0.8 }, h).rgb()
+        };
+        let window = sheet(0.235, 0.945);
+        let window_alt = s(0.255, 0.93);
         let view = s(0.17, 0.99);
         let view_alt = s(0.19, 0.97);
         let button = s(0.27, 0.92);
         let button_alt = s(0.33, 0.87);
-        let header = s(0.185, 0.925);
-        let header_inactive = s(0.205, 0.95);
+        let header = window;
+        let header_inactive = window;
         let tooltip = s(0.25, 0.98);
         let surfaces = [window, window_alt, view, view_alt, button, header, tooltip];
 
@@ -235,9 +240,59 @@ impl Palette {
     }
 }
 
+/// The picture as a wide blur leaves it: a few dozen patches.
+pub fn patches(img: &image::DynamicImage) -> Vec<Rgb> {
+    let small = img.thumbnail(24, 24).to_rgb8();
+    small.pixels().map(|p| Rgb(p[0], p[1], p[2])).collect()
+}
+
+/// The clearest glass on which small text still reads, on nearly every patch
+/// of the picture: 1 is solid. KDE blurs and tints, nothing more.
+pub fn clearest(p: &Palette, patches: &[Rgb]) -> f32 {
+    let mix = |a: Rgb, b: Rgb, k: f32| {
+        let m = |a: u8, b: u8| (f32::from(a) * (1.0 - k) + f32::from(b) * k).round() as u8;
+        Rgb(m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
+    };
+    let hard = patches.len() * 3 / 100;
+    (20..=92)
+        .step_by(4)
+        .find(|a| {
+            let poor = patches.iter().filter(|c| {
+                let under = mix(**c, p.window, *a as f32 / 100.0);
+                // Small text is the full ink at 80%.
+                contrast(mix(under, p.text, 0.8), under) < 4.5
+            });
+            poor.count() <= hard
+        })
+        .unwrap_or(92) as f32
+        / 100.0
+}
+
+/// How solid a surface is at this glass setting: from 1 down to `clearest`.
+pub fn solid(glass: u8, clearest: f32) -> f32 {
+    let g = f32::from(glass.min(100)) / 100.0;
+    1.0 - g * (1.0 - clearest)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_reads_on_the_clearest_glass() {
+        let seed = Seed {
+            hue: 250.0,
+            chroma: 0.1,
+            second_hue: 20.0,
+        };
+        for mode in [Mode::Dark, Mode::Light] {
+            let p = Palette::new(seed, mode);
+            let kind = clearest(&p, &[p.window; 50]);
+            let hard = clearest(&p, &[Rgb(128, 128, 128); 50]);
+            assert!(kind < hard, "{kind} {hard}");
+            assert!(solid(0, hard) == 1.0 && (solid(100, hard) - hard).abs() < 1e-6);
+        }
+    }
 
     #[test]
     fn every_hue_is_readable() {

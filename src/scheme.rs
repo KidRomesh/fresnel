@@ -111,7 +111,7 @@ pub fn colors_file(p: &Palette, dark: &Palette, name: &str) -> String {
         h = p.header.kde(),
         t = p.text.kde(),
         hi = p.header_inactive.kde(),
-        d = p.text_dim.kde(),
+        d = p.text.kde(),
         w = p.window.kde(),
     );
     o

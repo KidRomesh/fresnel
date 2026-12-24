@@ -321,7 +321,7 @@ dependencies = [
 
 [[package]]
 name = "fresnel"
-version = "0.9.1"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "image",

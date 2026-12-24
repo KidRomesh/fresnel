@@ -7,12 +7,13 @@ use std::fmt::Write;
 use std::path::Path;
 
 /// Goes up when the drawing changes, so Plasma never shows a cached old one.
-const ART: u8 = 2;
+const ART: u8 = 5;
 
-pub fn name(mode: Mode, glass: u8) -> String {
+pub fn name(mode: Mode, alpha: f32) -> String {
     format!(
-        "fresnel-{}-{glass}-r{ART}",
-        if mode == Mode::Dark { "dark" } else { "light" }
+        "fresnel-{}-{:.0}-r{ART}",
+        if mode == Mode::Dark { "dark" } else { "light" },
+        alpha * 100.0
     )
 }
 
@@ -92,75 +93,80 @@ fn frame(r: f32, alpha: f32, dock: Option<f32>, mode: Mode) -> String {
             );
         }
     }
-    // Shadow ring: starts at the panel's edge and fades out over P pixels.
-    let (sx, c) = (200.0, P + r);
-    let (x1, x2, y1, y2) = (sx + c, sx + c + M, c, c + M);
-    let fall = [
-        (0.0, 1.0),
-        (0.15, 0.7),
-        (0.35, 0.38),
-        (0.6, 0.13),
-        (0.82, 0.03),
-        (1.0, 0.0),
-    ];
-    let stops = |from: f32| {
-        fall.iter().fold(
-            format!("<stop offset=\"{from:.4}\" stop-color=\"#000\" stop-opacity=\"0\"/>"),
-            |mut s, (d, a)| {
-                let _ = write!(
-                    s,
-                    "<stop offset=\"{:.4}\" stop-color=\"#000\" stop-opacity=\"{:.4}\"/>",
-                    from + d * (1.0 - from),
-                    a * shade
-                );
-                s
-            },
-        )
-    };
-    let inner = stops(r / c);
-    for (id, cx, cy) in [
-        ("tl", x1, y1),
-        ("tr", x2, y1),
-        ("bl", x1, y2),
-        ("br", x2, y2),
-    ] {
-        let _ = writeln!(
-            o,
-            "<radialGradient id=\"s{id}\" gradientUnits=\"userSpaceOnUse\" cx=\"{cx}\" cy=\"{cy}\" r=\"{c}\">{inner}</radialGradient>"
-        );
-    }
-    for (id, a, b, d, e) in [
-        ("t", 0.0, y1, 0.0, 0.0),
-        ("b", 0.0, y2, 0.0, y2 + c),
-        ("l", x1, 0.0, sx, 0.0),
-        ("r", x2, 0.0, x2 + c, 0.0),
-    ] {
-        let _ = writeln!(
-            o,
-            "<linearGradient id=\"s{id}\" gradientUnits=\"userSpaceOnUse\" x1=\"{a}\" y1=\"{b}\" x2=\"{d}\" y2=\"{e}\">{inner}</linearGradient>"
-        );
-    }
-    for (n, _, _, x, y, pw, ph) in grid(sx, 0.0, c) {
-        let g = match n {
-            "topleft" => "stl",
-            "top" => "st",
-            "topright" => "str",
-            "left" => "sl",
-            "right" => "sr",
-            "bottomleft" => "sbl",
-            "bottom" => "sb",
-            "bottomright" => "sbr",
-            _ => "",
+    // Only for pop-ups. Plasma hangs a panel's shadow on its whole window, and
+    // for a floating one it sometimes forgets to trim it: a faint box is left
+    // between the panel and the edge of the screen.
+    if dock.is_none() {
+        // Shadow ring: starts at the panel's edge and fades out over P pixels.
+        let (sx, c) = (200.0, P + r);
+        let (x1, x2, y1, y2) = (sx + c, sx + c + M, c, c + M);
+        let fall = [
+            (0.0, 1.0),
+            (0.15, 0.7),
+            (0.35, 0.38),
+            (0.6, 0.13),
+            (0.82, 0.03),
+            (1.0, 0.0),
+        ];
+        let stops = |from: f32| {
+            fall.iter().fold(
+                format!("<stop offset=\"{from:.4}\" stop-color=\"#000\" stop-opacity=\"0\"/>"),
+                |mut s, (d, a)| {
+                    let _ = write!(
+                        s,
+                        "<stop offset=\"{:.4}\" stop-color=\"#000\" stop-opacity=\"{:.4}\"/>",
+                        from + d * (1.0 - from),
+                        a * shade
+                    );
+                    s
+                },
+            )
         };
-        let fill = if g.is_empty() {
-            "#000\" fill-opacity=\"0".to_owned()
-        } else {
-            format!("url(#{g})")
-        };
-        let _ = writeln!(
-            o,
-            "<rect id=\"shadow-{n}\" x=\"{x}\" y=\"{y}\" width=\"{pw}\" height=\"{ph}\" fill=\"{fill}\"/>"
-        );
+        let inner = stops(r / c);
+        for (id, cx, cy) in [
+            ("tl", x1, y1),
+            ("tr", x2, y1),
+            ("bl", x1, y2),
+            ("br", x2, y2),
+        ] {
+            let _ = writeln!(
+                o,
+                "<radialGradient id=\"s{id}\" gradientUnits=\"userSpaceOnUse\" cx=\"{cx}\" cy=\"{cy}\" r=\"{c}\">{inner}</radialGradient>"
+            );
+        }
+        for (id, a, b, d, e) in [
+            ("t", 0.0, y1, 0.0, 0.0),
+            ("b", 0.0, y2, 0.0, y2 + c),
+            ("l", x1, 0.0, sx, 0.0),
+            ("r", x2, 0.0, x2 + c, 0.0),
+        ] {
+            let _ = writeln!(
+                o,
+                "<linearGradient id=\"s{id}\" gradientUnits=\"userSpaceOnUse\" x1=\"{a}\" y1=\"{b}\" x2=\"{d}\" y2=\"{e}\">{inner}</linearGradient>"
+            );
+        }
+        for (n, _, _, x, y, pw, ph) in grid(sx, 0.0, c) {
+            let g = match n {
+                "topleft" => "stl",
+                "top" => "st",
+                "topright" => "str",
+                "left" => "sl",
+                "right" => "sr",
+                "bottomleft" => "sbl",
+                "bottom" => "sb",
+                "bottomright" => "sbr",
+                _ => "",
+            };
+            let fill = if g.is_empty() {
+                "#000\" fill-opacity=\"0".to_owned()
+            } else {
+                format!("url(#{g})")
+            };
+            let _ = writeln!(
+                o,
+                "<rect id=\"shadow-{n}\" x=\"{x}\" y=\"{y}\" width=\"{pw}\" height=\"{ph}\" fill=\"{fill}\"/>"
+            );
+        }
     }
     // Sizes KDE reads instead of drawing.
     let mut hint = |id: &str, k: usize, w: f32, h: f32| {
@@ -175,12 +181,14 @@ fn frame(r: f32, alpha: f32, dock: Option<f32>, mode: Mode) -> String {
         hint(&format!("hint-{side}-margin"), k, 4.0, 4.0);
         hint(&format!("south-hint-{side}-margin"), k + 14, 4.0, 4.0);
         hint(&format!("thick-hint-{side}-margin"), k + 4, 8.0, 8.0);
-        hint(
-            &format!("shadow-hint-{side}-margin"),
-            k + 8,
-            if tall { 2.0 } else { P },
-            if tall { P } else { 2.0 },
-        );
+        if dock.is_none() {
+            hint(
+                &format!("shadow-hint-{side}-margin"),
+                k + 8,
+                if tall { 2.0 } else { P },
+                if tall { P } else { 2.0 },
+            );
+        }
     }
     hint("thick-center", 12, 8.0, 8.0);
     hint("hint-stretch-borders", 13, 8.0, 8.0);
@@ -190,11 +198,10 @@ fn frame(r: f32, alpha: f32, dock: Option<f32>, mode: Mode) -> String {
     )
 }
 
-pub fn write(dir: &Path, name: &str, mode: Mode, glass: u8) -> Result<()> {
-    let g = f32::from(glass.min(100)) / 100.0;
-    let panel = frame(14.0, 1.0 - g * 0.85, Some((1.0 - g * 1.4).max(0.12)), mode);
+pub fn write(dir: &Path, name: &str, mode: Mode, alpha: f32) -> Result<()> {
+    let panel = frame(14.0, alpha, None, mode);
     // Pop-ups hold text and controls, so their glass stays thicker.
-    let popup = frame(6.0, 1.0 - g * 0.45, None, mode);
+    let popup = frame(6.0, 1.0 - (1.0 - alpha) * 0.5, None, mode);
     for sub in ["", "translucent/"] {
         write_atomic(
             &dir.join(format!("{sub}widgets/panel-background.svg")),
@@ -211,7 +218,7 @@ pub fn write(dir: &Path, name: &str, mode: Mode, glass: u8) -> Result<()> {
     )?;
     let meta = serde_json::json!({
         "KPlugin": { "Id": name, "Name": "Fresnel glass", "Description": "Frosted panels and pop-ups",
-            "Authors": [{ "Name": "Romi and Mithra" }], "Version": "0.9.1", "License": "MIT", "EnabledByDefault": true },
+            "Authors": [{ "Name": "Romi and Mithra" }], "Version": "1.4.0", "License": "MIT", "EnabledByDefault": true },
         "X-Plasma-API": "5.0"
     });
     write_atomic(

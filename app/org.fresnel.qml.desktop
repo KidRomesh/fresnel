@@ -1,0 +1,21 @@
+[Desktop Entry]
+Type=Application
+Name=Fresnel
+Comment=Wallpapers, glass, panels and widgets
+Exec=fresnel app
+Icon=fresnel
+Categories=Settings;
+Keywords=wallpaper;theme;glass;colour;panel;widget;
+Actions=next;random;toggle;
+
+[Desktop Action next]
+Name=Next wallpaper
+Exec=fresnel wall next
+
+[Desktop Action random]
+Name=Surprise wallpaper
+Exec=fresnel wall random
+
+[Desktop Action toggle]
+Name=Glass on or off
+Exec=fresnel toggle

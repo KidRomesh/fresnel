@@ -11,14 +11,27 @@ const MENU: &str = "/StatusNotifierItem/menu";
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 
 /// (number, words, icon, command)
-const ENTRIES: [(i32, &str, &str, &[&str]); 3] = [
-    (1, "Wallpapers and settings…", "fresnel", &["app"]),
-    (2, "Next wallpaper", "go-next", &["wall", "next"]),
+const ENTRIES: [(i32, &str, &str, &[&str]); 6] = [
+    (
+        1,
+        "Wallpapers",
+        "preferences-desktop-wallpaper",
+        &["app", "wallpapers"],
+    ),
+    (2, "Look", "preferences-desktop-color", &["app", "look"]),
+    (4, "Panels", "panel-fit-width", &["app", "panels"]),
+    (
+        5,
+        "Widgets",
+        "preferences-desktop-plasma",
+        &["app", "widgets"],
+    ),
+    (6, "Scenes", "view-list-icons", &["app", "scenes"]),
     (3, "Quit Fresnel", "application-exit", &["quit"]),
 ];
 
 fn start(args: &'static [&'static str]) {
-    if let Ok(me) = std::env::current_exe() {
+    if let Ok(me) = crate::program() {
         std::thread::spawn(move || {
             let _ = Command::new(me).args(args).status();
         });
@@ -30,10 +43,10 @@ struct Item;
 #[zbus::interface(name = "org.kde.StatusNotifierItem")]
 impl Item {
     fn activate(&self, _x: i32, _y: i32) {
-        start(ENTRIES[0].3);
+        start(&["app"]);
     }
     fn secondary_activate(&self, _x: i32, _y: i32) {
-        start(ENTRIES[0].3);
+        start(&["app"]);
     }
     fn context_menu(&self, _x: i32, _y: i32) {}
     fn scroll(&self, _delta: i32, _orientation: &str) {}

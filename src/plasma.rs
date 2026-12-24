@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use zbus::blocking::{Connection, connection};
 
-fn bus() -> Result<Connection> {
+pub fn bus() -> Result<Connection> {
     connection::Builder::session()?
         .method_timeout(Duration::from_secs(5))
         .build()
@@ -72,6 +72,90 @@ pub fn rehang(walls: &[Hung]) -> Result<()> {
         "rehung" => Ok(()),
         s => bail!("Plasma answered: {s}"),
     }
+}
+
+/// Where a widget sits on the desktop: x, y, width, height.
+pub type Place = [i32; 4];
+
+/// What should be out: one script, so Plasma does it in one go.
+#[derive(serde::Serialize)]
+pub struct Wanted<'a> {
+    /// The edge the vitals slide out of.
+    pub vitals: Option<&'a str>,
+    pub desk: Vec<(&'a str, Option<Place>)>,
+    pub glow: bool,
+    /// A new number tells the widgets to read their settings again.
+    pub tick: u32,
+}
+
+/// Bring the widgets in line, and report where the ones on the desktop sat.
+/// The place comes from the desktop's own notes: `geometry` counts from the
+/// corner of the screen, while `addWidget` counts from beside the panels, and
+/// going from one to the other moved everything a little each time.
+pub fn widgets(want: &Wanted) -> Result<Vec<(String, Place)>> {
+    let js = format!(
+        "var want = {}, V = '{}', G = '{}'; \
+         function spot(d, w) {{ var keys = d.configKeys; \
+           for (var i = 0; i < keys.length; i++) {{ if (String(keys[i]).indexOf('ItemGeometries') !== 0) continue; \
+             var m = new RegExp('(?:^|;)Applet-' + w.id + ':([^;]+)').exec(String(d.readConfig(keys[i], ''))); \
+             if (m) {{ var n = m[1].split(',').map(Number); \
+               return {{ x: n[0], y: n[1], width: n[2], height: n[3] }}; }} }} \
+           return null; }} \
+         function nudge(w) {{ w.currentConfigGroup = ['General']; w.writeConfig('tick', want.tick); }} \
+         var ps = panels(); for (var i = 0; i < ps.length; i++) {{ \
+           var p = ps[i], v = p.widgets(V); \
+           if (v.length) {{ if (want.vitals === p.location) {{ want.vitals = null; nudge(v[0]); }} else p.remove(); continue; }} \
+           var g = p.widgets(G); \
+           if (want.glow && !g.length) p.addWidget(G); \
+           for (var j = want.glow ? 1 : 0; j < g.length; j++) g[j].remove(); }} \
+         if (want.vitals) {{ var p = new Panel; p.location = want.vitals; p.alignment = 'center'; p.height = 188; \
+           p.lengthMode = 'fit'; p.floating = true; p.hiding = 'autohide'; p.addWidget(V); }} \
+         var ds = desktops(), home = null; for (var i = 0; i < ds.length; i++) {{ \
+           if (ds[i].screen >= 0 && !home) home = ds[i]; }} \
+         for (var k = 0; k < want.desk.length; k++) {{ var N = want.desk[k][0], at = want.desk[k][1]; \
+           for (var i = 0; i < ds.length; i++) {{ var ns = ds[i].widgets(N); for (var j = 0; j < ns.length; j++) {{ \
+             var g = spot(ds[i], ns[j]); if (g) print('was ' + N + ' ' + [g.x, g.y, g.width, g.height].map(Math.round).join(' ') + '\\n'); \
+             if (at) {{ at = null; nudge(ns[j]); }} else ns[j].remove(); }} }} \
+           if (at && home) home.addWidget(N, at[0], at[1], at[2], at[3]); }} print('ok');",
+        serde_json::to_string(want)?,
+        crate::pane::VITALS,
+        crate::pane::GLOW,
+    );
+    let said = evaluate(&js)?;
+    if said.lines().next_back().map(str::trim) != Some("ok") {
+        bail!("Plasma answered: {said}");
+    }
+    Ok(said
+        .lines()
+        .filter_map(|l| {
+            let (id, at) = l.strip_prefix("was ")?.split_once(' ')?;
+            let n: Vec<i32> = at
+                .split_whitespace()
+                .filter_map(|v| v.parse().ok())
+                .collect();
+            // Before it has been drawn, Plasma reports nonsense sizes.
+            Place::try_from(n)
+                .ok()
+                .filter(|p| p[0] >= 0 && p[1] >= 0 && p[2] >= 80 && p[3] >= 60)
+                .map(|p| (id.to_owned(), p))
+        })
+        .collect())
+}
+
+/// KDE's own way of moving and adding panels.
+pub fn edit_mode() -> Result<()> {
+    bus()?.call_method(
+        Some("org.kde.plasmashell"),
+        "/PlasmaShell",
+        Some("org.freedesktop.DBus.Properties"),
+        "Set",
+        &(
+            "org.kde.PlasmaShell",
+            "editMode",
+            zbus::zvariant::Value::from(true),
+        ),
+    )?;
+    Ok(())
 }
 
 /// Throw away every panel and ask KDE for its standard one.
@@ -333,7 +417,7 @@ pub fn wait_for_panels(ids: &[u32]) -> Result<()> {
     bail!("Plasma didn't show the new panels")
 }
 
-fn evaluate(js: &str) -> Result<String> {
+pub fn evaluate(js: &str) -> Result<String> {
     let reply = bus()?.call_method(
         Some("org.kde.plasmashell"),
         "/PlasmaShell",
@@ -365,6 +449,15 @@ pub fn run(mut cmd: Command, limit: Duration) -> Result<()> {
             bail!("{:?} took too long", cmd.get_program());
         }
         std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
+/// How to install something, in the words of this system.
+pub fn install_with(arch: &str, fedora: &str) -> String {
+    if Path::new("/usr/bin/dnf").exists() {
+        format!("sudo dnf install {fedora}")
+    } else {
+        format!("sudo pacman -S {arch}")
     }
 }
 

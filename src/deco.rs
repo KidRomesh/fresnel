@@ -218,10 +218,8 @@ fn nine_patch(o: &mut String, f: &Frame) {
     );
 }
 
-fn decoration(p: &Palette, glass: u8) -> String {
+fn decoration(p: &Palette, alpha: f32) -> String {
     let dark = p.mode == Mode::Dark;
-    // glass 0 = solid title bar, 100 = barely there.
-    let alpha = 1.0 - f32::from(glass.min(100)) / 100.0 * 0.85;
     let rim = |a: f32| Some(("#ffffff".to_owned(), if dark { a } else { 0.8 }));
     let mut o = String::from(
         "<rect id=\"hint-stretch-borders\" x=\"0\" y=\"-9\" width=\"4\" height=\"4\"/>\n",
@@ -284,16 +282,16 @@ fn decoration(p: &Palette, glass: u8) -> String {
 
 /// One button: every state side by side in a 24px box.
 fn button(p: &Palette, glyph: &str, hover: Rgb, on_hover: Rgb) -> String {
-    let (t, d) = (p.text.hex(), p.text_dim.hex());
+    let t = p.text.hex();
     let (h, oh) = (hover.hex(), on_hover.hex());
     // (state, disc colour, disc opacity, ring opacity, glyph colour, glyph opacity)
     let states: [(&str, &str, f32, f32, &str, f32); 6] = [
         ("active", &t, 0.0, 0.0, &t, 0.95),
-        ("inactive", &t, 0.0, 0.0, &d, 0.80),
+        ("inactive", &t, 0.0, 0.0, &t, 0.80),
         ("hover", &h, 1.0, 0.0, &oh, 1.0),
         ("pressed", &h, 0.72, 0.0, &oh, 1.0),
-        ("deactivated", &t, 0.0, 0.0, &d, 0.35),
-        ("deactivated-inactive", &t, 0.0, 0.0, &d, 0.35),
+        ("deactivated", &t, 0.0, 0.0, &t, 0.40),
+        ("deactivated-inactive", &t, 0.0, 0.0, &t, 0.40),
     ];
     let mut o = String::new();
     for (i, (id, disc, da, ra, ink, ia)) in states.iter().enumerate() {
@@ -310,9 +308,9 @@ fn button(p: &Palette, glyph: &str, hover: Rgb, on_hover: Rgb) -> String {
     svg(180.0, 24.0, &o)
 }
 
-pub fn write_theme(dir: &Path, name: &str, p: &Palette, glass: u8) -> Result<()> {
+pub fn write_theme(dir: &Path, name: &str, p: &Palette, alpha: f32) -> Result<()> {
     let put = |f: &str, s: String| write_atomic(&dir.join(f), s.as_bytes());
-    put("decoration.svg", decoration(p, glass))?;
+    put("decoration.svg", decoration(p, alpha))?;
 
     let on_red = p.window.lch().l;
     let red_ink = if on_red < 0.6 {
@@ -377,7 +375,7 @@ pub fn write_theme(dir: &Path, name: &str, p: &Palette, glass: u8) -> Result<()>
         "metadata.desktop",
         format!(
             "[Desktop Entry]\nName={name}\nComment=Glass title bars that follow the wallpaper\n\
-         X-KDE-PluginInfo-Author=Romi and Mithra\nX-KDE-PluginInfo-Name={name}\nX-KDE-PluginInfo-Version=0.9.1\n"
+         X-KDE-PluginInfo-Author=Romi and Mithra\nX-KDE-PluginInfo-Name={name}\nX-KDE-PluginInfo-Version=1.4.0\n"
         ),
     )
 }

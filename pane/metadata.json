@@ -8,7 +8,7 @@
         "Id": "org.fresnel.pane",
         "License": "MIT",
         "Name": "Fresnel",
-        "Version": "0.9.1"
+        "Version": "1.4.0"
     },
     "KPackageStructure": "Plasma/Applet",
     "X-Plasma-API-Minimum-Version": "6.0",

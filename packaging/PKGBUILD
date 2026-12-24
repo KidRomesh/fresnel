@@ -1,0 +1,30 @@
+# Maintainer: Romeshraj (KidRomesh)
+pkgname=fresnel
+pkgver=1.4.0
+pkgrel=1
+pkgdesc="A glass layer for KDE Plasma that follows your wallpaper, with one switch to undo it all"
+arch=(x86_64)
+url="https://github.com/KidRomesh/fresnel"
+license=(MIT)
+depends=(plasma-workspace plasma-desktop kwin aurorae kvantum kdeplasma-addons
+         plasma5support qt6-declarative curl)
+makedepends=(cargo)
+options=(!debug)
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=(SKIP)
+
+build() {
+    cd "$pkgname"
+    export CARGO_TARGET_DIR=target
+    cargo build --release --locked
+}
+
+package() {
+    cd "$pkgname"
+    install -Dm755 target/release/fresnel "$pkgdir/usr/bin/fresnel"
+    install -Dm644 app/org.fresnel.qml.desktop -t "$pkgdir/usr/share/applications"
+    install -Dm644 app/fresnel.svg -t "$pkgdir/usr/share/icons/hicolor/scalable/apps"
+    install -Dm644 wallpapers/*.jpg -t "$pkgdir/usr/share/fresnel/wallpapers"
+    install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
+    install -Dm644 README.md -t "$pkgdir/usr/share/doc/$pkgname"
+}
