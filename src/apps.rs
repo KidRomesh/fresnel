@@ -309,7 +309,7 @@ fn art(p: &Palette, glass: u8) -> String {
     )
 }
 
-fn config(p: &Palette, glass: u8) -> String {
+fn config(p: &Palette) -> String {
     let c = |x: Rgb| x.hex();
     let faded = |x: Rgb, a: u8| format!("{}{a:02x}", x.hex());
     let text = |normal: &str, on: &str| {
@@ -329,8 +329,8 @@ fn config(p: &Palette, glass: u8) -> String {
         )
     };
     let (t, on, dim) = (c(p.text), c(p.on_selection), c(p.text_dim));
-    // File lists get their own thin sheet of glass on top of the window's.
-    let sheet = ((1.0 - f32::from(glass.min(100)) / 100.0).max(0.35) * 255.0) as u8;
+    // These must stay solid: some apps (Spectacle) paint their whole window with
+    // the list colour, and would end up clear with no blur behind them.
     let bare = "frame=false\ninterior=false\n";
 
     let mut o = format!(
@@ -359,14 +359,13 @@ fn config(p: &Palette, glass: u8) -> String {
         o,
         "[GeneralColors]\nwindow.color={w}\ninactive.window.color={w}\nbase.color={v}\ninactive.base.color={v}\n\
          alt.base.color={va}\ninactive.alt.base.color={va}\nbutton.color={b}\nlight.color={ba}\nmid.light.color={ba}\n\
-         dark.color={solid}\nmid.color={b}\nhighlight.color={s}\ninactive.highlight.color={s}\ntext.color={t}\ninactive.text.color={t}\n\
+         dark.color={v}\nmid.color={b}\nhighlight.color={s}\ninactive.highlight.color={s}\ntext.color={t}\ninactive.text.color={t}\n\
          window.text.color={t}\ninactive.window.text.color={t}\nbutton.text.color={t}\ndisabled.text.color={off}\n\
          tooltip.base.color={w}\ntooltip.text.color={t}\nhighlight.text.color={on}\ninactive.highlight.text.color={on}\n\
          link.color={a}\nlink.visited.color={vis}\nprogress.indicator.text.color={t}\n\n",
         w = c(p.window),
-        v = faded(p.view, sheet),
-        solid = c(p.view),
-        va = faded(p.text, 0x0c),
+        v = c(p.view),
+        va = c(p.view_alt),
         b = c(p.button),
         ba = c(p.button_alt),
         s = c(p.selection),
@@ -530,8 +529,32 @@ fn config(p: &Palette, glass: u8) -> String {
 /// `dir` is a folder in ~/.config/Kvantum whose name is `name`.
 pub fn write(dir: &Path, name: &str, p: &Palette, glass: u8) -> Result<()> {
     write_atomic(&dir.join(format!("{name}.svg")), art(p, glass).as_bytes())?;
-    write_atomic(
-        &dir.join(format!("{name}.kvconfig")),
-        config(p, glass).as_bytes(),
-    )
+    write_atomic(&dir.join(format!("{name}.kvconfig")), config(p).as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palette::{Mode, Seed};
+
+    #[test]
+    fn palette_colours_are_solid() {
+        for mode in [Mode::Dark, Mode::Light] {
+            let p = Palette::new(
+                Seed {
+                    hue: 300.0,
+                    chroma: 0.1,
+                    second_hue: 40.0,
+                },
+                mode,
+            );
+            for line in config(&p).lines() {
+                if let Some((k, v)) = line.split_once(".color=")
+                    && (k.ends_with("base") || k.ends_with("window") || k == "button")
+                {
+                    assert_eq!(v.len(), 7, "{line} has transparency");
+                }
+            }
+        }
+    }
 }

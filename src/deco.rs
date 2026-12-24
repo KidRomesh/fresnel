@@ -377,7 +377,7 @@ pub fn write_theme(dir: &Path, name: &str, p: &Palette, glass: u8) -> Result<()>
         "metadata.desktop",
         format!(
             "[Desktop Entry]\nName={name}\nComment=Glass title bars that follow the wallpaper\n\
-         X-KDE-PluginInfo-Author=Romi and Mithra\nX-KDE-PluginInfo-Name={name}\nX-KDE-PluginInfo-Version=0.5.0\n"
+         X-KDE-PluginInfo-Author=Romi and Mithra\nX-KDE-PluginInfo-Name={name}\nX-KDE-PluginInfo-Version=0.5.1\n"
         ),
     )
 }
