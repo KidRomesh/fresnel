@@ -127,7 +127,7 @@ PlasmoidItem {
         }
     }
 
-    // The tray's popup has a size of its own, so our part stays at the top.
+    // The tray's popup has a size of its own, and this fills it.
     fullRepresentation: Item {
         implicitWidth: Kirigami.Units.gridUnit * 17
         implicitHeight: menu.implicitHeight
@@ -174,7 +174,7 @@ PlasmoidItem {
 
         ColumnLayout {
             id: menu
-            anchors { left: parent.left; right: parent.right; top: parent.top }
+            anchors.fill: parent
             spacing: 2
 
             Repeater {
@@ -236,6 +236,20 @@ PlasmoidItem {
                     }
                 }
             }
+            Door {
+                visible: !root.confirmOff
+                text: "Help"
+                icon: "help"
+                onClicked: {
+                    root.run(["app", "help"]);
+                    root.expanded = false;
+                }
+            }
+            // The tray's popup is taller than this menu: Quit goes to its foot.
+            Item {
+                Layout.fillHeight: true
+                visible: !root.confirmOff
+            }
             Rectangle {
                 Layout.fillWidth: true
                 Layout.margins: Kirigami.Units.smallSpacing
@@ -285,6 +299,10 @@ PlasmoidItem {
                 wrapMode: Text.WordWrap
                 color: Kirigami.Theme.negativeTextColor
                 text: root.problem
+            }
+            Item {
+                Layout.fillHeight: true
+                visible: root.confirmOff
             }
         }
     }

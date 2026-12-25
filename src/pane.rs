@@ -120,6 +120,7 @@ pub fn write(dir: &Path, program: &Path) -> Result<()> {
         ("panels", include_str!("../pane/contents/ui/panels.svg")),
         ("widgets", include_str!("../pane/contents/ui/widgets.svg")),
         ("scenes", include_str!("../pane/contents/ui/scenes.svg")),
+        ("help", include_str!("../pane/contents/ui/help.svg")),
         ("quit", include_str!("../pane/contents/ui/quit.svg")),
     ] {
         write_atomic(

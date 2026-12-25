@@ -4,6 +4,7 @@ mod color;
 mod deco;
 mod ini;
 mod keys;
+mod notices;
 mod palette;
 mod pane;
 mod panels;
@@ -219,6 +220,13 @@ impl Paths {
     }
     fn views(&self) -> PathBuf {
         self.config.join("plasmashellrc")
+    }
+    fn notifications(&self) -> PathBuf {
+        self.config.join("plasmanotifyrc")
+    }
+    /// Where notifications popped up before we moved them.
+    fn notices(&self) -> PathBuf {
+        self.state.join("notices.json")
     }
     fn plasmarc(&self) -> PathBuf {
         self.config.join("plasmarc")
@@ -1021,6 +1029,25 @@ fn dress(p: &Paths, opt: &Options, active: &Active) -> Result<()> {
     Ok(())
 }
 
+/// Keep notifications on the screen. Our panels may be up without this, so
+/// trouble is only told.
+fn aim_notices(p: &Paths, ours: bool) {
+    let done = || -> Result<()> {
+        let want = if ours {
+            notices::corner(&Ini::load(&p.applets())?, &Ini::load(&p.views())?)
+        } else {
+            None
+        };
+        if notices::aim(&p.notifications(), &p.notices(), want)? {
+            let _ = plasma::announce_notices();
+        }
+        Ok(())
+    };
+    if let Err(e) = done() {
+        eprintln!("! placing the notifications: {e:#}");
+    }
+}
+
 /// Swap the taskbar for the islands and dock. Any failure puts it back.
 fn bar_on(p: &Paths, opt: &Options) -> Result<()> {
     if let Some(saved) = read_json::<bar::Saved>(&p.bar())? {
@@ -1028,6 +1055,7 @@ fn bar_on(p: &Paths, opt: &Options) -> Result<()> {
             bar_rearrange(p, saved, None)?;
         }
         bar_move(p, opt.layout)?;
+        aim_notices(p, true);
         let active: Active = read_json(&p.active())?.unwrap_or_default();
         return dress(p, opt, &active);
     }
@@ -1065,6 +1093,7 @@ fn bar_on(p: &Paths, opt: &Options) -> Result<()> {
         pane::write(&p.pane(), &program()?)?;
         let active: Active = read_json(&p.active())?.unwrap_or_default();
         dress(p, opt, &active)?;
+        aim_notices(p, true);
         plasma::start_shell()?;
         plasma::wait_for_panels(&saved.ours)
     });
@@ -1210,6 +1239,7 @@ fn bar_rearrange(p: &Paths, mut saved: bar::Saved, to: Option<Layout>) -> Result
         a.save(&p.applets())?;
         v.save(&p.views())?;
         write_twice(&p.bar(), saved)?;
+        aim_notices(p, true);
         if live {
             plasma::start_shell()?;
             plasma::wait_for_panels(&bar::still_there(&Ini::load(&p.applets())?, &saved.ours))?;
@@ -1223,6 +1253,7 @@ fn bar_rearrange(p: &Paths, mut saved: bar::Saved, to: Option<Layout>) -> Result
         old_a.save(&p.applets())?;
         old_v.save(&p.views())?;
         write_atomic(&p.bar(), &old_note)?;
+        aim_notices(p, true);
         if let Some(to) = to {
             // Whatever didn't start shouldn't be tried again next time.
             let _ = fs::remove_file(p.mine_of(to));
@@ -1240,6 +1271,7 @@ fn bar_rearrange(p: &Paths, mut saved: bar::Saved, to: Option<Layout>) -> Result
 
 /// Bring the old taskbar back. Works from a text console too.
 fn bar_off(p: &Paths) -> Result<()> {
+    aim_notices(p, false);
     if !p.bar().exists() && !spare(&p.bar()).exists() {
         return Ok(());
     }

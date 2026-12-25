@@ -216,7 +216,7 @@ pub fn write(dir: &Path, name: &str, mode: Mode, alpha: f32) -> Result<()> {
     )?;
     let meta = serde_json::json!({
         "KPlugin": { "Id": name, "Name": "Fresnel glass", "Description": "Frosted panels and pop-ups",
-            "Authors": [{ "Name": "Romi and Mithra" }], "Version": "1.5.2", "License": "MIT", "EnabledByDefault": true },
+            "Authors": [{ "Name": "Romi and Mithra" }], "Version": "1.5.3", "License": "MIT", "EnabledByDefault": true },
         "X-Plasma-API": "5.0"
     });
     write_atomic(

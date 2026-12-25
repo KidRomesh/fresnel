@@ -11,7 +11,7 @@ const MENU: &str = "/StatusNotifierItem/menu";
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 
 /// (number, words, icon, command)
-const ENTRIES: [(i32, &str, &str, &[&str]); 6] = [
+const ENTRIES: [(i32, &str, &str, &[&str]); 7] = [
     (
         1,
         "Wallpapers",
@@ -27,6 +27,7 @@ const ENTRIES: [(i32, &str, &str, &[&str]); 6] = [
         &["app", "widgets"],
     ),
     (6, "Scenes", "view-list-icons", &["app", "scenes"]),
+    (7, "Help", "help-about", &["app", "help"]),
     (3, "Quit Fresnel", "application-exit", &["quit"]),
 ];
 

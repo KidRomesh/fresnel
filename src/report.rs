@@ -371,7 +371,7 @@ mod tests {
     #[test]
     fn names_stay_out() {
         let a = About {
-            home: Path::new("/home/asha"),
+            home: Path::new("/home/sam"),
             on: true,
             applets: PathBuf::new(),
             kwin: PathBuf::new(),
@@ -381,15 +381,15 @@ mod tests {
             rested: None,
             running: Vec::new(),
             settings: String::new(),
-            hide: vec!["Kolkata".into(), "beach trip.jpg".into()],
+            hide: vec!["Oslo".into(), "beach trip.jpg".into()],
         };
-        let t = scrub("/home/asha/Pictures/beach trip.jpg in Kolkata", &a);
+        let t = scrub("/home/sam/Pictures/beach trip.jpg in Oslo", &a);
         assert_eq!(t, "~/Pictures/… in …");
     }
 
     #[test]
     fn the_way_out_is_typed_in_full_when_needed() {
-        let home = Path::new("/home/asha");
+        let home = Path::new("/home/sam");
         assert_eq!(way_out(Path::new("/usr/bin/fresnel"), home), "fresnel off");
         let own = way_out(&home.join(".local/bin/fresnel"), home);
         assert!(own == "~/.local/bin/fresnel off" || own == "fresnel off");

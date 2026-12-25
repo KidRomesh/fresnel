@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.3
+
+- **Notifications stay on the screen.** With the tray on a short panel in a corner, KDE let them run past the edge, close button and all. They now open in that corner. A place you chose yourself stays, and quitting puts KDE's setting back.
+- **Help** is in the tray menu too, and Quit sits at its foot.
+
 ## 1.5.2
 
 - **`fresnel off` works in every terminal.** On Fedora it was hidden in a folder that some terminals don't look in. It also goes on when a step fails, and always wakes the other shell.

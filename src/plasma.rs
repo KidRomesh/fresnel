@@ -349,6 +349,21 @@ pub fn announce_style() -> Result<()> {
     Ok(())
 }
 
+/// Tell Plasma that the place for notifications changed, the way KDE's own
+/// settings do.
+pub fn announce_notices() -> Result<()> {
+    let changed =
+        std::collections::HashMap::from([("Notifications", vec![b"PopupPosition".to_vec()])]);
+    bus()?.emit_signal(
+        None::<&str>,
+        "/plasmanotifyrc",
+        "org.kde.kconfig.notify",
+        "ConfigChanged",
+        &(changed,),
+    )?;
+    Ok(())
+}
+
 pub fn set_scheme(name: &str) -> Result<()> {
     let mut c = Command::new("plasma-apply-colorscheme");
     c.arg(name);
