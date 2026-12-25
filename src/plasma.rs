@@ -354,11 +354,16 @@ pub fn announce_style() -> Result<()> {
 /// Tell Plasma that the place for notifications changed, the way KDE's own
 /// settings do.
 pub fn announce_notices() -> Result<()> {
-    let changed =
-        std::collections::HashMap::from([("Notifications", vec![b"PopupPosition".to_vec()])]);
+    announce("/plasmanotifyrc", "Notifications", &["PopupPosition"])
+}
+
+/// Some settings of KDE's changed: this file, this group, these.
+pub fn announce(file: &str, group: &str, keys: &[&str]) -> Result<()> {
+    let keys: Vec<Vec<u8>> = keys.iter().map(|k| k.as_bytes().to_vec()).collect();
+    let changed = std::collections::HashMap::from([(group, keys)]);
     bus()?.emit_signal(
         None::<&str>,
-        "/plasmanotifyrc",
+        file,
         "org.kde.kconfig.notify",
         "ConfigChanged",
         &(changed,),

@@ -15,7 +15,15 @@ Spot {
 
     icon: still || level === 0 ? "sound-off" : level < 25 ? "sound-0" : level < 60 ? "sound-1" : "sound-2"
     about: sink ? "Sound, " + (still ? "muted" : level + " percent") : "No sound device"
-    word: still ? "Mute" : level
+    word: talking && ear ? (mic?.muted ? "Mic off" : "Mic on") : still ? "Mute" : level
+    // The word is about the microphone this time.
+    property bool ear: false
+    onTalkingChanged: if (!talking) ear = false
+    function speakMic() {
+        if (!mic) return;
+        ear = true;
+        speak();
+    }
 
     // "Speakers" and "Headphones" say more than "Built-in Audio Analog Stereo".
     // Only for what is built in; anything you plug in has a name of its own.
@@ -50,8 +58,14 @@ Spot {
         running: true
         onTriggered: sound.settled = true
     }
-    onLevelChanged: if (settled) speak()
-    onStillChanged: if (settled) speak()
+    onLevelChanged: if (settled) {
+        ear = false;
+        speak();
+    }
+    onStillChanged: if (settled) {
+        ear = false;
+        speak();
+    }
 
     SinkModel {
         id: devices

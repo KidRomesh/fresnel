@@ -54,7 +54,13 @@ PlasmoidItem {
             property string icon
             // The new value first, then the word about it.
             interval: 90
-            onTriggered: row.named(icon)?.speak()
+            onTriggered: {
+                if (icon === "Microphone") {
+                    row.named("Sound")?.speakMic();
+                } else {
+                    row.named(icon)?.speak();
+                }
+            }
         }
         Connections {
             target: root

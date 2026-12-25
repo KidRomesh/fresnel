@@ -24,8 +24,12 @@ Item {
     Ear {
         path: "/component/kmix"
         icon: "Sound"
-        // Not the microphone's.
         about: /^(mute|(in|de)crease_volume)/
+    }
+    Ear {
+        path: "/component/kmix"
+        icon: "Microphone"
+        about: /^mic_mute/
     }
     Ear {
         path: "/component/org_kde_powerdevil"

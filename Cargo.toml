@@ -3,7 +3,7 @@ name = "fresnel"
 version = "2.0.0"
 edition = "2024"
 rust-version = "1.89"
-description = "A glass skin for KDE Plasma that follows your wallpaper, with one switch to turn it all on or off"
+description = "A glass shell for KDE Plasma that follows your wallpaper, with one switch to turn it all on or off"
 
 [dependencies]
 anyhow = "1"

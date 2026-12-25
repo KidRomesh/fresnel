@@ -2,12 +2,17 @@
 pkgname=fresnel
 pkgver=2.0.0
 pkgrel=1
-pkgdesc="A glass layer for KDE Plasma that follows your wallpaper, with one switch to undo it all"
+pkgdesc="A glass shell for KDE Plasma that follows your wallpaper, with one switch to undo it all"
 arch=(x86_64)
 url="https://github.com/KidRomesh/fresnel"
 license=(MIT)
 depends=(plasma-workspace plasma-desktop kwin aurorae kvantum kdeplasma-addons
          plasma5support qt6-declarative curl)
+optdepends=('plasma-nm: the Wi-Fi icon'
+            'plasma-pa: the sound icon'
+            'bluedevil: the Bluetooth icon'
+            'powerdevil: the brightness and battery icons'
+            'prison: share your Wi-Fi as a code')
 makedepends=(cargo)
 options=(!debug)
 source=("$pkgname-$pkgver.tar.gz")

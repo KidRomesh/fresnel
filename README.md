@@ -2,7 +2,9 @@
 
 **Ricing for dummies, but with a vision.**
 
-A glass layer for KDE Plasma 6 that follows your wallpaper: colours, title bars, panels, widgets. One switch turns it on. The same switch gives you your old desktop back, exactly.
+A glass shell for KDE Plasma 6 that follows your wallpaper: colours, title bars, panels, a tray and widgets of its own. One switch turns it on. The same switch gives you your old desktop back, exactly.
+
+It runs inside Plasma's own shell. The dock and the launcher are still KDE's, for now.
 
 ![The widgets and the tray menu](docs/widgets.png)
 
@@ -40,6 +42,8 @@ The same file builds the package from source on Arch.
 - **Wallpapers** on a shelf. Hang one and everything takes its colours. Nine come along; add your own folder, pick by colour, mark favourites, or follow the sun: light by day, dark by night.
 - **Four layouts:** Islands (clock on top, tray and dock hide), Classic (one bar at the bottom), Side dock, and Focus (everything hides). Add panels and widgets of your own; each layout remembers them.
 - **The day behind the clock.** Click the clock: music, calendar with your KDE events, weather, vitals. Click a card and it opens large.
+- **A tray of its own:** Wi-Fi, Bluetooth, sound, brightness, battery, clipboard, notifications. Each drops down a plain list that does the whole job: join a network, pair headphones, set each app's volume, answer a message. KDE's tray stays beside it for the icons of your apps.
+- **Meta+V** opens what you copied before. Arrows and Enter pick, typing searches.
 - **Undo.** Every change can be taken back: Ctrl+Z, or `fresnel undo`.
 - **Widgets:** vitals that slide out of the screen's edge, the weather, a living sky with room for a GIF of yours, a sticky note. They rest when you don't look.
 - **Scenes:** Work, Gaming, Night. One click in the tray, one click back.
@@ -67,6 +71,7 @@ While glass is on, your old look is in `~/.local/state/fresnel` (`before.json` a
 
 - `kdeglobals`: colours, accent and widget style. `kwinrc`: the window decoration and one script. `plasmarc`: the Plasma style.
 - Your panels (`plasma-org.kde.plasma.desktop-appletsrc`, `plasmashellrc`): saved word for word, and put back when you quit. Plasma's shell restarts for a moment when panels change; your windows stay open.
+- `kglobalshortcutsrc`: Meta+V opens our list instead of KDE's. `plasmaparc`: KDE's volume bar rests, because the tray says the number. `plasmanotifyrc`: the corner where notifications open. All three go back when you quit.
 - Two Kvantum themes, a colour scheme, a title bar theme, a few Plasma widgets and one user service. All go when you quit.
 
 It needs no root to run, and does not touch icons, fonts or your session.
@@ -76,6 +81,7 @@ It needs no root to run, and does not touch icons, fonts or your session.
 - Apps that were open when you first switch on turn to glass after you reopen them.
 - Light bends only at the rim of the Fresnel window and the desktop widgets. Panels and other apps get KDE's own blur.
 - System Settings, Discover and other QML apps keep a solid background. Apps that draw their own title bar (Brave, Chrome, Steam) keep theirs.
+- An icon in the tray needs the part of KDE behind it (`plasma-nm`, `plasma-pa`, `bluedevil`, `powerdevil`). Without that part, only that icon is missing.
 - Tray icons of Electron apps can't be tucked away from Fresnel; use the tray's own settings for those.
 - Made on one laptop and one screen. Reports from other machines are welcome.
 

@@ -1,6 +1,7 @@
 /* One icon in the island, with what hangs below it. */
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Window
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.plasmoid
@@ -58,8 +59,17 @@ MouseArea {
 
     readonly property real slot: Math.round(height * 1.15)
     implicitWidth: slot + (talking ? note.width + 14 : 0)
+    // Room for "100" from the start: a number that grows or shrinks would shake
+    // the whole island. And an island that hugs its icons is a window of its
+    // own, which can't be stretched smoothly; only a full bar can glide.
+    TextMetrics {
+        id: widest
+        font: note.font
+        text: "100"
+    }
+    readonly property bool bar: Window.window?.lengthMode === 0
     Behavior on implicitWidth {
-        enabled: !spot.quick
+        enabled: !spot.quick && spot.bar
         NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
     }
 
@@ -86,7 +96,8 @@ MouseArea {
         id: note
         anchors { right: picture.left; rightMargin: 9; verticalCenter: parent.verticalCenter }
         text: spot.word
-        width: Math.min(implicitWidth, 160)
+        width: Math.min(160, /^\d+$/.test(text) ? Math.max(implicitWidth, Math.ceil(widest.advanceWidth)) : implicitWidth)
+        horizontalAlignment: Text.AlignRight
         elide: Text.ElideRight
         color: spot.lit
         opacity: spot.talking ? 1 : 0

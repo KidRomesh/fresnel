@@ -141,10 +141,10 @@ fn off() -> Result<Option<Vec<String>>> {
     }))
 }
 
-/// Is there a clipboard icon of ours to open?
-pub fn clip_shown() -> bool {
+/// Is this icon of ours up?
+pub fn shown(icon: &str) -> bool {
     let off = off().ok().flatten();
-    off.is_some_and(|o| !o.iter().any(|i| i == "Clipboard"))
+    off.is_some_and(|o| !o.iter().any(|i| i == icon))
 }
 
 /// Show an icon in the tray, or tuck it behind the tray's arrow.

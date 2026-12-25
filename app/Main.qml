@@ -2172,9 +2172,11 @@ Window {
             ColumnLayout {
                 anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 60; rightMargin: 60 }
                 visible: win.leaf === 3
-                spacing: 22
+                spacing: 14
                 Tip { about: "Open your apps"; how: "Meta key" }
                 Tip { about: "Music, calendar, weather and vitals"; how: "Click the clock" }
+                Tip { about: "Wi-Fi, sound, battery and the rest"; how: "The icons in the tray" }
+                Tip { about: "What you copied before"; how: "Meta+V" }
                 Tip { about: "Didn't like a change?"; how: "Undo, or Ctrl+Z" }
                 Tip { about: "Change anything"; how: "The prism in the tray" }
                 Tip { about: "Your old desktop back"; how: "Quit Fresnel" }

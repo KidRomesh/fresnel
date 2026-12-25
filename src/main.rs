@@ -2,6 +2,7 @@ mod apps;
 mod bar;
 mod color;
 mod deco;
+mod hush;
 mod ini;
 mod keys;
 mod notices;
@@ -37,7 +38,7 @@ use std::time::{Duration, Instant};
 use walls::{Library, Wall, stamp};
 
 const HELP: &str = "\
-fresnel: a glass skin for KDE Plasma that follows your wallpaper
+fresnel: a glass shell for KDE Plasma that follows your wallpaper
 
   fresnel on                    save your current look, then switch to glass
   fresnel on --take-over        the same, and let another shell rest meanwhile
@@ -1102,7 +1103,7 @@ fn bar_on(p: &Paths, opt: &Options) -> Result<()> {
         }
         bar_move(p, opt.layout)?;
         aim_notices(p, true);
-        clip_key(p, true);
+        instead(p, true);
         let active: Active = read_json(&p.active())?.unwrap_or_default();
         return dress(p, opt, &active);
     }
@@ -1156,14 +1157,33 @@ fn bar_on(p: &Paths, opt: &Options) -> Result<()> {
         }
         return Err(e.context("Your old taskbar is back, because the new one didn't start"));
     }
-    clip_key(p, true);
+    instead(p, true);
     Ok(())
+}
+
+/// What our icons do instead of KDE while they are up.
+fn instead(p: &Paths, ours: bool) {
+    clip_key(p, ours);
+    volume_bar(p, ours);
+}
+
+/// One answer to the volume keys: ours in the tray, or KDE's bar.
+fn volume_bar(p: &Paths, ours: bool) {
+    let note = p.state.join("volume.json");
+    let ours = ours && panels::shown("Sound");
+    match hush::rest(&p.config.join("plasmaparc"), &note, ours) {
+        Ok(true) => {
+            let _ = plasma::announce("/plasmaparc", "General", &hush::KEYS);
+        }
+        Ok(false) => {}
+        Err(e) => eprintln!("! KDE's volume bar: {e:#}"),
+    }
 }
 
 /// Meta+V opens our clipboard list while there is one, and KDE's otherwise.
 fn clip_key(p: &Paths, ours: bool) {
     let note = p.state.join("clip.json");
-    let done = if ours && panels::clip_shown() {
+    let done = if ours && panels::shown("Clipboard") {
         keys::borrow_clip(&note)
     } else {
         keys::return_clip(&note, Some(&p.config.join("kglobalshortcutsrc")))
@@ -1332,7 +1352,7 @@ fn bar_rearrange(p: &Paths, mut saved: bar::Saved, to: Option<Layout>) -> Result
     saved.corner = None;
     write_twice(&p.bar(), &saved)?;
     if live {
-        clip_key(p, true);
+        instead(p, true);
     }
     Ok(())
 }
@@ -1340,7 +1360,7 @@ fn bar_rearrange(p: &Paths, mut saved: bar::Saved, to: Option<Layout>) -> Result
 /// Bring the old taskbar back. Works from a text console too.
 fn bar_off(p: &Paths) -> Result<()> {
     aim_notices(p, false);
-    clip_key(p, false);
+    instead(p, false);
     if !p.bar().exists() && !spare(&p.bar()).exists() {
         return Ok(());
     }
@@ -3082,8 +3102,8 @@ fn obey(p: &Paths, a: &[&str]) -> Result<()> {
         ["panels", id, key, value] => panels::set(id, key, value),
         ["tray", id, how @ ("show" | "tuck")] => {
             panels::tuck(id, how == "show")?;
-            if id == "fresnel:Clipboard" {
-                clip_key(p, true);
+            if id.starts_with("fresnel:") {
+                instead(p, true);
             }
             Ok(())
         }
