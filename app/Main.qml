@@ -1466,7 +1466,7 @@ Window {
             Line {
                 visible: win.now.panels && win.panels.tray.length > 0
                 text: "Tray icons"
-                hint: win.panels.tray.filter(t => !t.shown).length ? win.panels.tray.filter(t => !t.shown).length + " tucked behind the arrow" : "All in sight when they have something to say"
+                hint: win.panels.tray.filter(t => !t.shown).length ? win.panels.tray.filter(t => !t.shown).length + " out of sight" : "All in sight when they have something to say"
                 more: [
                     Flow {
                         Layout.fillWidth: true

@@ -1102,6 +1102,7 @@ fn bar_on(p: &Paths, opt: &Options) -> Result<()> {
         }
         bar_move(p, opt.layout)?;
         aim_notices(p, true);
+        clip_key(p, true);
         let active: Active = read_json(&p.active())?.unwrap_or_default();
         return dress(p, opt, &active);
     }
@@ -1138,6 +1139,7 @@ fn bar_on(p: &Paths, opt: &Options) -> Result<()> {
     let done = swap().and_then(|saved| {
         pane::write(&p.pane(), &program()?)?;
         pane::write_clock(&p.widget(pane::CLOCK), &program()?)?;
+        pane::write_icons(&p.widget(pane::ICONS))?;
         let active: Active = read_json(&p.active())?.unwrap_or_default();
         dress(p, opt, &active)?;
         aim_notices(p, true);
@@ -1154,7 +1156,21 @@ fn bar_on(p: &Paths, opt: &Options) -> Result<()> {
         }
         return Err(e.context("Your old taskbar is back, because the new one didn't start"));
     }
+    clip_key(p, true);
     Ok(())
+}
+
+/// Meta+V opens our clipboard list while there is one, and KDE's otherwise.
+fn clip_key(p: &Paths, ours: bool) {
+    let note = p.state.join("clip.json");
+    let done = if ours && panels::clip_shown() {
+        keys::borrow_clip(&note)
+    } else {
+        keys::return_clip(&note, Some(&p.config.join("kglobalshortcutsrc")))
+    };
+    if let Err(e) = done {
+        eprintln!("The clipboard's shortcut stays with KDE: {e:#}");
+    }
 }
 
 /// Put our widgets out, or with `show` off take them away for now.
@@ -1279,6 +1295,7 @@ fn bar_rearrange(p: &Paths, mut saved: bar::Saved, to: Option<Layout>) -> Result
         let exe = program()?;
         pane::write(&p.pane(), &exe)?;
         pane::write_clock(&p.widget(pane::CLOCK), &exe)?;
+        pane::write_icons(&p.widget(pane::ICONS))?;
         for id in pane::WIDGETS {
             if p.widget(id).exists() {
                 pane::write_widget(&p.widget(id), id, &exe)?;
@@ -1314,12 +1331,16 @@ fn bar_rearrange(p: &Paths, mut saved: bar::Saved, to: Option<Layout>) -> Result
     corner_back(p, &saved)?;
     saved.corner = None;
     write_twice(&p.bar(), &saved)?;
+    if live {
+        clip_key(p, true);
+    }
     Ok(())
 }
 
 /// Bring the old taskbar back. Works from a text console too.
 fn bar_off(p: &Paths) -> Result<()> {
     aim_notices(p, false);
+    clip_key(p, false);
     if !p.bar().exists() && !spare(&p.bar()).exists() {
         return Ok(());
     }
@@ -1329,6 +1350,7 @@ fn bar_off(p: &Paths) -> Result<()> {
     let live = plasma::shell_running();
     if live {
         plasma::pause_shell()?;
+        let _ = keys::sweep(&[]);
     }
     let put_back = (|| -> Result<()> {
         let (mut a, mut v) = (Ini::load(&p.applets())?, Ini::load(&p.views())?);
@@ -1356,6 +1378,7 @@ fn bar_off(p: &Paths) -> Result<()> {
         corner_back(p, &saved)?;
         let _ = fs::remove_dir_all(p.pane());
         let _ = fs::remove_dir_all(p.widget(pane::CLOCK));
+        let _ = fs::remove_dir_all(p.widget(pane::ICONS));
         let _ = fs::rename(p.bar(), p.state.join("bar.last.json"));
         let _ = fs::remove_file(spare(&p.bar()));
         Ok(())
@@ -1384,6 +1407,7 @@ fn standard_bar(p: &Paths) -> Result<()> {
     t.save(&p.plasmarc())?;
     let _ = fs::remove_dir_all(p.pane());
     let _ = fs::remove_dir_all(p.widget(pane::CLOCK));
+    let _ = fs::remove_dir_all(p.widget(pane::ICONS));
     let _ = fs::remove_file(p.bar());
     let _ = fs::remove_file(spare(&p.bar()));
     Ok(())
@@ -3056,7 +3080,13 @@ fn obey(p: &Paths, a: &[&str]) -> Result<()> {
             Ok(())
         }
         ["panels", id, key, value] => panels::set(id, key, value),
-        ["tray", id, how @ ("show" | "tuck")] => panels::tuck(id, how == "show"),
+        ["tray", id, how @ ("show" | "tuck")] => {
+            panels::tuck(id, how == "show")?;
+            if id == "fresnel:Clipboard" {
+                clip_key(p, true);
+            }
+            Ok(())
+        }
         ["sky"] => {
             let (at, guessed) = read_json::<Options>(&p.options())?
                 .unwrap_or_default()

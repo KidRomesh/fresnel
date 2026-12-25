@@ -53,7 +53,7 @@ PlasmoidItem {
     property var sky: null
     readonly property bool cloudy: wish.showWeather === true && scout.state.forecast === true
     onCloudyChanged: cloudy ? peek() : sky = null
-    onExpandedChanged: if (!expanded) scout.look()
+    onExpandedChanged: if (!root.expanded) scout.look()
     function peek() {
         scout.ask(["weather"], out => {
             if (out !== null && cloudy) sky = JSON.parse(out);

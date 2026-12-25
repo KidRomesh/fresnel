@@ -7,7 +7,7 @@ use std::fmt::Write;
 use std::path::Path;
 
 /// Goes up when the drawing changes, so Plasma never shows a cached old one.
-const ART: u8 = 8;
+const ART: u8 = 9;
 
 pub fn name(mode: Mode, alpha: f32, colours: &[u8]) -> String {
     // A short fingerprint (FNV), enough to tell two palettes apart.
@@ -178,7 +178,9 @@ fn frame(r: f32, alpha: f32, shadow: bool, mode: Mode) -> String {
     };
     for (k, side) in ["top", "bottom", "left", "right"].into_iter().enumerate() {
         let tall = k < 2;
-        hint(&format!("hint-{side}-margin"), k, 4.0, 4.0);
+        // Pop-ups have round corners, so what is in them keeps clear of the rim.
+        let air = if shadow { 10.0 } else { 4.0 };
+        hint(&format!("hint-{side}-margin"), k, air, air);
         hint(&format!("thick-hint-{side}-margin"), k + 4, 8.0, 8.0);
         if shadow {
             hint(

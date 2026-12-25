@@ -290,6 +290,146 @@ pub fn give_back(note: &Path) -> Result<usize> {
     Ok(given)
 }
 
+/// KDE's clipboard window, and how KDE names a key that belongs to a widget.
+const CLIP: (&str, &str) = ("plasmashell", "show-on-mouse-pos");
+const WIDGET: &str = "activate widget ";
+
+impl Keyboard {
+    /// Is it a widget that has this key?
+    fn with_widget(&self, keys: &[i32]) -> bool {
+        self.widgets().iter().any(|(a, _)| {
+            self.now(CLIP.0, a)
+                .is_ok_and(|n| n.iter().any(|k| keys.contains(k)))
+        })
+    }
+    /// What KDE knows of widgets with a key: the action, and how it reads.
+    fn widgets(&self) -> Vec<(String, String)> {
+        let all: Vec<Vec<String>> = self
+            .call("allActionsForComponent", &(vec![CLIP.0, "", "", ""],))
+            .unwrap_or_default();
+        all.into_iter()
+            .filter_map(|a| Some((a.get(1)?.clone(), a.get(3)?.clone())))
+            .filter(|(a, _)| a.starts_with(WIDGET))
+            .collect()
+    }
+}
+
+/// KDE remembers the keys of widgets that are gone, and won't give them to
+/// anybody else. Ours are forgotten, all but the ones still `alive`.
+pub fn sweep(alive: &[String]) -> Result<()> {
+    let k = Keyboard::open()?;
+    for (action, name) in k.widgets() {
+        if name.contains("Fresnel Icons") && !alive.contains(&action) {
+            k.put(CLIP.0, &action, &[])?;
+            let _: bool = k.call("unregister", &(CLIP.0, action.as_str()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Our own icons, told which key opens the clipboard. Empty for none. Returns
+/// what KDE calls them.
+fn tell_icons(key: &str) -> Result<Vec<String>> {
+    let said = plasma::evaluate(&format!(
+        "panels().forEach(p => p.widgets('{}').forEach(w => {{ w.globalShortcut = ''; \
+         if ('{key}') w.globalShortcut = '{key}'; print('icons ' + w.id + '\\n'); }}));",
+        crate::pane::ICONS
+    ))?;
+    let all = said.lines().filter_map(|l| l.strip_prefix("icons "));
+    Ok(all.map(|id| format!("{WIDGET}{}", id.trim())).collect())
+}
+
+/// The key that opens KDE's clipboard window opens our list. `note` remembers
+/// whose it was.
+pub fn borrow_clip(note: &Path) -> Result<()> {
+    let k = Keyboard::open()?;
+    let mut keys = k.now(CLIP.0, CLIP.1)?;
+    if keys.is_empty() {
+        // Ours already, or you took the key away yourself.
+        keys = lent(note);
+    } else {
+        crate::ini::write_atomic(note, &serde_json::to_vec(&keys)?)?;
+    }
+    // A widget can have one key.
+    let Some((key, word)) = keys.first().and_then(|k| Some((*k, spell(*k)?))) else {
+        return Ok(());
+    };
+    k.put(CLIP.0, CLIP.1, &[])?;
+    let hand_over = || -> Result<()> {
+        let icons = tell_icons(&word)?;
+        let mine = icons.first().context("our icons aren't in any panel")?;
+        sweep(&icons)?;
+        // The shell tells KDE in its own time.
+        for _ in 0..20 {
+            k.put(CLIP.0, mine, &[key])?;
+            if k.now(CLIP.0, mine)?.contains(&key) {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        anyhow::bail!("KDE didn't hand the key over")
+    };
+    let done = hand_over();
+    if done.is_err() {
+        return_clip(note, None)?;
+    }
+    done
+}
+
+/// KDE's clipboard window gets its key back. With no session running, straight
+/// into `file`, where KDE keeps its shortcuts.
+pub fn return_clip(note: &Path, file: Option<&Path>) -> Result<()> {
+    let keys = lent(note);
+    if keys.is_empty() {
+        return Ok(());
+    }
+    let by_hand = || -> Result<()> {
+        let k = Keyboard::open()?;
+        for a in tell_icons("").unwrap_or_default() {
+            k.put(CLIP.0, &a, &[])?;
+        }
+        for (a, _) in k.widgets() {
+            if k.now(CLIP.0, &a)?.iter().any(|n| keys.contains(n)) {
+                k.put(CLIP.0, &a, &[])?;
+            }
+        }
+        // If you gave it another one meanwhile, that one stays.
+        if k.now(CLIP.0, CLIP.1)?.is_empty() {
+            k.put(CLIP.0, CLIP.1, &keys)?;
+        }
+        Ok(())
+    };
+    match (by_hand(), file) {
+        (Ok(()), _) => {}
+        (Err(_), Some(file)) => write_clip(file, &keys)?,
+        (Err(e), None) => return Err(e),
+    }
+    fs::remove_file(note)?;
+    Ok(())
+}
+
+/// `show-on-mouse-pos=now,usual,name`
+fn write_clip(file: &Path, keys: &[i32]) -> Result<()> {
+    let mut ini = crate::ini::Ini::load(file)?;
+    let group = format!("[{}]", CLIP.0);
+    let Some(line) = ini.get(&group, CLIP.1) else {
+        return Ok(());
+    };
+    let words: Vec<String> = keys.iter().filter_map(|k| spell(*k)).collect();
+    if let Some((_, rest)) = line.split_once(',') {
+        ini.set(&group, CLIP.1, &format!("{},{rest}", words.join("\\t")));
+        ini.save(file)?;
+    }
+    Ok(())
+}
+
+fn lent(note: &Path) -> Vec<i32> {
+    fs::read(note)
+        .ok()
+        .and_then(|t| serde_json::from_slice(&t).ok())
+        .unwrap_or_default()
+}
+
 /// Every key in the list that has none goes back to KDE's own.
 pub fn restore(note: &Path) -> Result<usize> {
     let mut given = give_back(note)?;
@@ -297,6 +437,9 @@ pub fn restore(note: &Path) -> Result<usize> {
     for (_, part, action) in LIST {
         if k.now(part, action)?.is_empty() {
             let usual = k.usual(part, action)?;
+            if (part, action) == CLIP && k.with_widget(&usual) {
+                continue;
+            }
             if !usual.is_empty() && k.give(part, action, &usual)? {
                 given += 1;
             }
@@ -316,7 +459,11 @@ pub fn list() -> Result<serde_json::Value> {
     };
     let mut rows = Vec::new();
     for (name, part, action) in LIST {
-        let (now, usual) = (k.now(part, action)?, k.usual(part, action)?);
+        let (mut now, usual) = (k.now(part, action)?, k.usual(part, action)?);
+        // Our own list opens then, which is what people mean by it.
+        if (part, action) == CLIP && now.is_empty() && k.with_widget(&usual) {
+            now.clone_from(&usual);
+        }
         if now.is_empty() && usual.is_empty() {
             continue;
         }
@@ -349,6 +496,27 @@ mod tests {
         assert_eq!(read("Alt+F1"), Some(150_994_992));
         assert_eq!(read(""), None);
         assert_eq!(read("Hyper+Q"), None);
+    }
+
+    #[test]
+    fn the_clipboard_key_goes_back_without_a_session() {
+        let f = std::env::temp_dir().join(format!("fresnel-clip-{}", std::process::id()));
+        fs::write(
+            &f,
+            "[plasmashell]\nshow-on-mouse-pos=none,Meta+V,Show, or not\nx=1\n",
+        )
+        .unwrap();
+        write_clip(
+            &f,
+            &[read("Meta+V").unwrap(), read("Ctrl+Alt+Ins").unwrap()],
+        )
+        .unwrap();
+        let t = fs::read_to_string(&f).unwrap();
+        assert!(
+            t.contains("show-on-mouse-pos=Meta+V\\tCtrl+Alt+Ins,Meta+V,Show, or not\nx=1"),
+            "{t}"
+        );
+        fs::remove_file(&f).unwrap();
     }
 
     #[test]

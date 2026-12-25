@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 /// Goes up when the arrangement below changes; `fresnel on` then rebuilds it.
-pub const LAYOUT: u32 = 9;
+pub const LAYOUT: u32 = 10;
 
 type Group = (String, Vec<String>);
 
@@ -230,14 +230,16 @@ const CLOCK: &str = crate::pane::CLOCK;
 const KDE_CLOCK: &str = "org.kde.plasma.digitalclock";
 const WEATHER: &str = "org.kde.plasma.weather";
 const TRAY: &str = "org.kde.plasma.systemtray";
+const ICONS: &str = crate::pane::ICONS;
 const TASKS: &str = "org.kde.plasma.icontasks";
 const PANE: &str = crate::pane::ID;
 const MINIMIZE: &str = "org.kde.plasma.minimizeall";
 
 /// Stock pieces the new layout replaces. Anything else in the old taskbar is
 /// something you added yourself, so it moves to the right island.
-const REPLACED: [&str; 15] = [
+const REPLACED: [&str; 16] = [
     PANE,
+    ICONS,
     KICKOFF,
     "org.kde.plasma.kicker",
     DASH,
@@ -277,6 +279,9 @@ fn islands(dash: bool, layout: Layout) -> Vec<Island> {
         )
     };
     let tray = || widget(TRAY, &[TRAY], &[]);
+    // Ours stand at the end, where they keep their place whatever apps come
+    // and go in KDE's.
+    let icons = || widget(ICONS, &[ICONS], &[]);
     let spacer = || widget(SPACER, &[], &[]);
     // The dashboard follows our colours instead of plain black.
     let launcher = || {
@@ -302,7 +307,7 @@ fn islands(dash: bool, layout: Layout) -> Vec<Island> {
             let hide = u8::from(layout == Layout::Focus);
             vec![
                 island(3, CENTRE, 36, hide, vec![clock()]),
-                island(3, RIGHT, 36, 1, vec![tray()]),
+                island(3, RIGHT, 36, 1, vec![tray(), icons()]),
                 island(4, CENTRE, 54, 1, vec![launcher(), tasks(SNUG)]),
             ]
         }
@@ -313,13 +318,19 @@ fn islands(dash: bool, layout: Layout) -> Vec<Island> {
                 CENTRE,
                 46,
                 0,
-                vec![launcher(), tasks(WIDE), tray(), clock()],
+                vec![launcher(), tasks(WIDE), tray(), icons(), clock()],
             )
         }],
         Layout::Side => vec![
             Island {
                 fill: true,
-                ..island(3, CENTRE, 32, 0, vec![spacer(), clock(), spacer(), tray()])
+                ..island(
+                    3,
+                    CENTRE,
+                    32,
+                    0,
+                    vec![spacer(), clock(), spacer(), tray(), icons()],
+                )
             },
             island(5, CENTRE, 54, 0, vec![launcher(), tasks(SNUG)]),
         ],
@@ -384,9 +395,7 @@ fn unpack(
         }
     }
     saved.ours = mine.ours();
-    if mine.layout < 9 {
-        wind(applets, &saved.ours.iter().map(u32::to_string).collect());
-    }
+    catch_up(applets, mine.layout, &saved.ours);
     saved.layout = LAYOUT;
     saved.shape = mine.shape;
     saved.arrangement = layout;
@@ -443,6 +452,7 @@ fn pins(applets: &mut Ini, taken: &Saved) {
         (TRAY, "extraItems"),
         (TRAY, "hiddenItems"),
         (TRAY, "shownItems"),
+        (ICONS, "off"),
     ] {
         let line = format!("plugin={plugin}");
         let chosen = taken
@@ -520,9 +530,7 @@ pub fn rearrange(applets: &mut Ini, views: &mut Ini, saved: &mut Saved, dash: bo
     let ids: BTreeSet<String> = saved.ours.iter().map(u32::to_string).collect();
     if !saved.shape.is_empty() && shape(applets, views, &ids) != saved.shape {
         // You made it your own, so an update leaves it alone.
-        if saved.layout < 9 {
-            wind(applets, &ids);
-        }
+        catch_up(applets, saved.layout, &saved.ours);
         saved.layout = LAYOUT;
         return;
     }
@@ -603,6 +611,7 @@ fn build(
                 own.push(w.to_string());
             }
         }
+        let mut off = Vec::new();
         for widget in &island.widgets {
             if widget.plugin == TRAY {
                 order.append(&mut own);
@@ -631,6 +640,13 @@ fn build(
                 if let Some(icon) = icon {
                     applets.set(&page, "icon", icon);
                 }
+            }
+            if widget.plugin == TRAY {
+                off = thin(applets, &home);
+            }
+            if widget.plugin == ICONS && !off.is_empty() {
+                let page = format!("{home}[Configuration][General]");
+                applets.set(&page, "off", &off.join(","));
             }
             for (page, k, v) in widget.set {
                 applets.set(&format!("{home}[Configuration][{page}]"), k, v);
@@ -709,6 +725,109 @@ fn wind(applets: &mut Ini, ids: &BTreeSet<String>) {
             }
         }
     }
+}
+
+/// What an arrangement of your own gets from newer versions.
+fn catch_up(applets: &mut Ini, from: u32, ours: &[u32]) {
+    let ids = ours.iter().map(u32::to_string).collect();
+    if from < 9 {
+        wind(applets, &ids);
+    }
+    if from < 10 {
+        join(applets, &ids);
+    }
+}
+
+/// Put our icons beside the tray, wherever you have it.
+fn join(applets: &mut Ini, ids: &BTreeSet<String>) {
+    for tray in find(applets, TRAY) {
+        let home = part(&tray, 1).unwrap_or_default().to_owned();
+        let there = |g: &String| part(g, 1) == Some(&home);
+        if !ids.contains(&home) || find(applets, ICONS).iter().any(there) {
+            continue;
+        }
+        let id = (highest_id(applets) + 1).to_string();
+        let root = container(&home);
+        let new = format!("{root}[Applets][{id}]");
+        applets.set(&new, "immutability", "1");
+        applets.set(&new, "plugin", ICONS);
+        let off = thin(applets, &tray);
+        if !off.is_empty() {
+            let page = format!("{new}[Configuration][General]");
+            applets.set(&page, "off", &off.join(","));
+        }
+        let page = format!("{root}[General]");
+        if let Some(order) = applets.get(&page, "AppletOrder") {
+            let order: Vec<&str> = order
+                .split(';')
+                .flat_map(|i| match part(&tray, 3) == Some(i) {
+                    true => vec![i, &id],
+                    false => vec![i],
+                })
+                .collect();
+            applets.set(&page, "AppletOrder", &order.join(";"));
+        }
+    }
+}
+
+/// KDE's tray without what ours show. Returns the ones you had tucked away
+/// there, so that they stay away.
+fn thin(applets: &mut Ini, tray: &str) -> Vec<&'static str> {
+    use crate::pane::{BELL, SEVEN};
+    let own = format!("{tray}[General]");
+    let page = format!("{tray}[Configuration][General]");
+    let page = match applets.group_lines(&page).is_some() && applets.group_lines(&own).is_none() {
+        true => page,
+        false => own,
+    };
+    let list = |ini: &Ini, key: &str| -> Vec<String> {
+        let all = ini.get(&page, key).unwrap_or_default();
+        let some = all.split(',').filter(|i| !i.is_empty());
+        some.map(str::to_owned).collect()
+    };
+    let gone = |i: &str| i != BELL && SEVEN.iter().any(|s| s.2 == i);
+    let (extra, hidden) = (list(applets, "extraItems"), list(applets, "hiddenItems"));
+    // A tray we thinned before says nothing about what you want to see.
+    let theirs = extra.iter().any(|i| gone(i));
+    let off = SEVEN
+        .iter()
+        .filter(|s| theirs && hidden.iter().any(|h| h == s.2))
+        .map(|s| s.0)
+        .collect();
+    let keep = |all: Vec<String>| -> Vec<String> {
+        all.into_iter().filter(|i| !gone(i) && i != BELL).collect()
+    };
+    if !extra.is_empty() {
+        let mut extra = keep(extra);
+        extra.push(BELL.into());
+        applets.set(&page, "extraItems", &extra.join(","));
+    }
+    // Behind the arrow, because without it there would be no pop-ups.
+    let mut hidden = keep(hidden);
+    hidden.push(BELL.into());
+    applets.set(&page, "hiddenItems", &hidden.join(","));
+    let shown = keep(list(applets, "shownItems"));
+    if applets.get(&page, "shownItems").is_some() {
+        applets.set(&page, "shownItems", &shown.join(","));
+    }
+    // KDE adds whatever it doesn't know yet, so it has to know them.
+    let mut known = list(applets, "knownItems");
+    for s in SEVEN.iter().filter(|s| s.2 != BELL) {
+        if !known.iter().any(|k| k == s.2) {
+            known.push(s.2.into());
+        }
+    }
+    applets.set(&page, "knownItems", &known.join(","));
+    let inside: Vec<String> = applets
+        .groups()
+        .into_iter()
+        .filter(|g| within(g, tray) && part(g, 4) == Some("Applets") && part(g, 6).is_none())
+        .filter(|g| applets.get(g, "plugin").is_some_and(|p| gone(&p)))
+        .collect();
+    for g in inside {
+        lift(applets, |n| within(n, &g));
+    }
+    off
 }
 
 /// Take one widget out of its panel.
@@ -1026,6 +1145,82 @@ TopRight=None
         mine.layout = 7;
         install(&mut a, &mut v, true, Some(mine), Layout::Classic);
         assert_eq!(a.get(&home, "plugin").as_deref(), Some(CLOCK));
+    }
+
+    #[test]
+    fn our_icons_take_over_and_leave() {
+        let old = APPLETS.replace(
+            "hiddenItems=klipper",
+            "extraItems=org.kde.plasma.volume,org.kde.plasma.notifications,org.kde.kdeconnect,org.kde.plasma.bluetooth\n\
+hiddenItems=klipper,org.kde.plasma.bluetooth\nknownItems=org.kde.plasma.volume",
+        );
+        for layout in [
+            Layout::Islands,
+            Layout::Classic,
+            Layout::Side,
+            Layout::Focus,
+        ] {
+            let (mut a, mut v) = (Ini::parse(&old), Ini::parse(VIEWS));
+            let mut s = install(&mut a, &mut v, true, None, layout);
+            let look = |a: &Ini| {
+                let (tray, ours) = (find(a, TRAY)[0].clone(), find(a, ICONS)[0].clone());
+                assert_eq!(part(&tray, 1), part(&ours, 1), "side by side");
+                let of = |k| a.get(&format!("{tray}[General]"), k).unwrap_or_default();
+                assert_eq!(
+                    of("extraItems"),
+                    "org.kde.kdeconnect,org.kde.plasma.notifications"
+                );
+                assert_eq!(of("hiddenItems"), "klipper,org.kde.plasma.notifications");
+                for (_, _, kde) in crate::pane::SEVEN {
+                    assert!(kde == crate::pane::BELL || of("knownItems").contains(kde));
+                }
+                assert!(!a.text().contains("plugin=org.kde.plasma.volume"));
+                assert_eq!(
+                    a.get(&format!("{ours}[Configuration][General]"), "off")
+                        .as_deref(),
+                    Some("Bluetooth"),
+                    "what you tucked away stays away"
+                );
+            };
+            look(&a);
+            // What you choose in ours goes along to other layouts.
+            for to in [Layout::Side, Layout::Classic, layout] {
+                switch(&mut a, &mut v, &mut s, true, to, None);
+                look(&a);
+            }
+            remove(&mut a, &mut v, &s);
+            assert_eq!(map(&a), map(&Ini::parse(&old)));
+        }
+    }
+
+    #[test]
+    fn your_own_arrangement_gets_our_icons() {
+        let (mut a, mut v) = (Ini::parse(APPLETS), Ini::parse(VIEWS));
+        let mut s = install(&mut a, &mut v, true, None, Layout::Classic);
+        // As the first 2.0 builds left it, with something of your own.
+        let ours = find(&a, ICONS)[0].clone();
+        pluck(&mut a, &ours);
+        let root = container(s.ours[0]);
+        a.set(&format!("{root}[Applets][950]"), "plugin", "my.notes");
+        let page = format!("{root}[General]");
+        let order = a.get(&page, "AppletOrder").unwrap();
+        a.set(&page, "AppletOrder", &format!("950;{order}"));
+        s.layout = 9;
+        rearrange(&mut a, &mut v, &mut s, true);
+        assert!(a.text().contains("my.notes"));
+        let (tray, new) = (find(&a, TRAY)[0].clone(), find(&a, ICONS));
+        assert_eq!(new.len(), 1);
+        let order = a.get(&page, "AppletOrder").unwrap();
+        let pair = format!("{};{}", part(&tray, 3).unwrap(), part(&new[0], 3).unwrap());
+        assert!(
+            order.starts_with("950;") && order.contains(&pair),
+            "{order}"
+        );
+        // Once is enough.
+        let text = a.text();
+        s.layout = 9;
+        rearrange(&mut a, &mut v, &mut s, true);
+        assert_eq!(a.text(), text);
     }
 
     #[test]

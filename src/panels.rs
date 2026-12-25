@@ -5,6 +5,8 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
 const TRAY: &str = "org.kde.plasma.systemtray";
+/// Our own icons go by this and their name.
+const OURS: &str = "fresnel:";
 
 /// Every panel but the vitals, as JSON for the app.
 pub fn list() -> Result<Value> {
@@ -105,15 +107,63 @@ fn tray() -> Result<Vec<Value>> {
             all.push((plain(id), id.clone()));
         }
     }
+    let off = off()?;
+    if off.is_some() {
+        // KDE's bell only draws the pop-ups then.
+        all.retain(|a| a.1 != crate::pane::BELL);
+    }
+    let seven = crate::pane::SEVEN.iter().filter(|_| off.is_some());
+    let mut own: Vec<Value> = seven
+        .map(|(file, name, _)| {
+            let away = off.iter().flatten().any(|o| o == file);
+            json!({ "shown": !away, "name": name, "id": format!("{OURS}{file}") })
+        })
+        .collect();
     all.sort_by_key(|a| a.0.to_lowercase());
-    Ok(all
-        .into_iter()
-        .map(|(name, id)| json!({ "shown": !hidden.contains(&id), "name": name, "id": id }))
-        .collect())
+    own.extend(
+        all.into_iter()
+            .map(|(name, id)| json!({ "shown": !hidden.contains(&id), "name": name, "id": id })),
+    );
+    Ok(own)
+}
+
+/// Which of our icons are away. None: ours aren't in any panel.
+fn off() -> Result<Option<Vec<String>>> {
+    let said = evaluate(&format!(
+        "panels().forEach(p => p.widgets('{}').forEach(w => {{ w.currentConfigGroup = ['General']; \
+         print('off ' + w.readConfig('off', '') + '\\n'); }}));",
+        crate::pane::ICONS
+    ))?;
+    let line = said.lines().find_map(|l| l.strip_prefix("off "));
+    Ok(line.map(|l| {
+        let some = l.trim().split(',').filter(|s| !s.is_empty());
+        some.map(str::to_owned).collect()
+    }))
+}
+
+/// Is there a clipboard icon of ours to open?
+pub fn clip_shown() -> bool {
+    let off = off().ok().flatten();
+    off.is_some_and(|o| !o.iter().any(|i| i == "Clipboard"))
 }
 
 /// Show an icon in the tray, or tuck it behind the tray's arrow.
 pub fn tuck(id: &str, show: bool) -> Result<()> {
+    if let Some(own) = id.strip_prefix(OURS) {
+        if !crate::pane::SEVEN.iter().any(|s| s.0 == own) {
+            bail!("there is no icon of ours called {own}");
+        }
+        let said = evaluate(&format!(
+            "panels().forEach(p => p.widgets('{}').forEach(w => {{ w.currentConfigGroup = ['General']; \
+             var off = String(w.readConfig('off', '')).split(',').filter(x => x && x != '{own}'); \
+             if (!{show}) off.push('{own}'); w.writeConfig('off', off); print('ok '); }}));",
+            crate::pane::ICONS
+        ))?;
+        if !said.starts_with("ok") {
+            bail!("our icons aren't in any panel. {said}");
+        }
+        return Ok(());
+    }
     let said = evaluate(&format!(
         "var id = {}, show = {show}; panels().forEach(p => p.widgets('{TRAY}').forEach(w => {{ \
          w.currentConfigGroup = ['General']; \

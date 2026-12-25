@@ -2,11 +2,15 @@
 
 ## 2.0.0
 
+- **Our own icons in the tray:** Wi-Fi, Bluetooth, sound, brightness, battery, clipboard and notifications, drawn by us so they look the same with every icon theme. Click one and a plain list drops down: join a network, pair headphones, set each app's volume, warm the evening light, search what you copied, answer a message. Press a number and a slider comes out. System Settings is only the last line.
+- **Meta+V opens our clipboard list**: arrows and Enter pick, typing searches. Tuck its icon away or quit, and the key goes back to KDE's own window.
+- KDE's tray stays beside them for the icons of your apps, and still shows the pop-ups. What you had tucked away stays away, and quitting brings KDE's own icons back.
+- The tray comes out for a moment when you change the volume or the brightness, and says how much.
 - **The day behind the clock.** Click the clock and it drops down: what is playing, a calendar with the events you have in KDE, the weather, and the machine. Click a card to open it large, Esc to go back. It rests while it is closed. KDE's own clock returns when you quit.
 - The clock shows the weather beside the time, so KDE's weather widget and its empty margin are gone from our panels.
 - **Choose your calendars** right in the calendar: holidays, astronomical events, or whatever else KDE has. The clock keeps the font and size you gave KDE's.
 - The Fresnel window shows its own icon when you switch windows, not Qt's.
-- Pop-ups have rounder corners, to match the cards, and the blur no longer peeks out past the rim of panels.
+- Pop-ups have rounder corners, to match the cards, with room between them and the text, KDE's own notifications and clipboard included, and the blur no longer peeks out past the rim of panels.
 - **Undo.** One click, Ctrl+Z or `fresnel undo` takes the last change back: wallpaper, colours, layouts, scenes, widgets, panel sizes, tray icons. Twenty steps.
 - **A welcome** in four steps, for everybody once: shade, layout, wallpaper, and how to find your way. Each pick shows on your desktop at once. If you had Fresnel already, *Keep my setup* leaves everything as it is but the clock; finishing gives you a clean slate, and Undo brings your arrangement back.
 - The weather can live in the dashboard alone. Nothing is asked for before you say so.
