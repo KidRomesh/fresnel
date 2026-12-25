@@ -33,9 +33,54 @@ pub const NOTE: &str = "org.fresnel.note";
 pub const SKY: &str = "org.fresnel.sky";
 pub const WEATHER: &str = "org.fresnel.weather";
 pub const GLOW: &str = "org.fresnel.glow";
+/// The clock in our panels, with the dashboard behind it.
+pub const CLOCK: &str = "org.fresnel.clock";
 /// The ones that sit on the desktop.
 pub const DESKTOP: [&str; 3] = [NOTE, WEATHER, SKY];
 pub const WIDGETS: [&str; 5] = [VITALS, NOTE, WEATHER, SKY, GLOW];
+
+fn metadata(id: &str, name: &str, about: &str) -> serde_json::Value {
+    serde_json::json!({
+        "KPackageStructure": "Plasma/Applet",
+        "KPlugin": {
+            "Authors": [{ "Name": "Romi" }],
+            "Category": "Utilities",
+            "Description": about,
+            "Icon": "fresnel",
+            "Id": id,
+            "License": "MIT",
+            "Name": format!("Fresnel {name}"),
+            "Version": env!("CARGO_PKG_VERSION"),
+        },
+        "X-Plasma-API-Minimum-Version": "6.0",
+    })
+}
+
+/// The clock and its dashboard.
+pub fn write_clock(dir: &Path, program: &Path) -> Result<()> {
+    let meta = metadata(CLOCK, "Clock", "The time, and the day behind it");
+    write_atomic(
+        &dir.join("metadata.json"),
+        &serde_json::to_vec_pretty(&meta)?,
+    )?;
+    let me = quoted(program);
+    for (file, text) in [
+        ("config/main.xml", include_str!("../widgets/clock/main.xml")),
+        ("ui/main.qml", include_str!("../widgets/clock/main.qml")),
+        ("ui/Board.qml", include_str!("../widgets/clock/Board.qml")),
+        ("ui/Month.qml", include_str!("../widgets/clock/Month.qml")),
+        ("ui/Music.qml", include_str!("../widgets/clock/Music.qml")),
+        ("ui/Diary.qml", include_str!("../widgets/clock/Diary.qml")),
+        (
+            "ui/Teller.qml",
+            include_str!("../widgets/shared/Teller.qml"),
+        ),
+    ] {
+        let text = text.replace("@FRESNEL@", &me);
+        write_atomic(&dir.join("contents").join(file), text.as_bytes())?;
+    }
+    Ok(())
+}
 
 /// Put one of our widgets where Plasma looks for them.
 pub fn write_widget(dir: &Path, id: &str, program: &Path) -> Result<()> {
@@ -66,20 +111,7 @@ pub fn write_widget(dir: &Path, id: &str, program: &Path) -> Result<()> {
             include_str!("../widgets/glow.qml"),
         ),
     };
-    let meta = serde_json::json!({
-        "KPackageStructure": "Plasma/Applet",
-        "KPlugin": {
-            "Authors": [{ "Name": "Romi" }],
-            "Category": "Utilities",
-            "Description": about,
-            "Icon": "fresnel",
-            "Id": id,
-            "License": "MIT",
-            "Name": format!("Fresnel {name}"),
-            "Version": env!("CARGO_PKG_VERSION"),
-        },
-        "X-Plasma-API-Minimum-Version": "6.0",
-    });
+    let meta = metadata(id, name, about);
     write_atomic(
         &dir.join("metadata.json"),
         &serde_json::to_vec_pretty(&meta)?,

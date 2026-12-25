@@ -17,6 +17,7 @@ mod sky;
 mod style;
 mod tiling;
 mod tray;
+mod undo;
 mod vitals;
 mod walls;
 mod weather;
@@ -60,6 +61,8 @@ fresnel: a glass skin for KDE Plasma that follows your wallpaper
   fresnel scene NAME save       that scene becomes what you have now
   fresnel scene NAME reset      that scene is as Fresnel made it again
 
+  fresnel undo                  take the last change back (twenty steps)
+
   fresnel set mode dark|light
   fresnel set glass 0-100       0 = solid title bars, 100 = almost clear
   fresnel set apps on|off       frost inside Dolphin, Kate and other KDE apps
@@ -80,6 +83,7 @@ fresnel: a glass skin for KDE Plasma that follows your wallpaper
   fresnel set vitals-side left|right
   fresnel set vitals-hide graphics,memory,fan,battery   (or none)
   fresnel set note-size small|medium|large
+  fresnel set forecast on|off   the weather in the clock's dashboard
   fresnel set sky-motion on|off
   fresnel set sky-picture FILE  a GIF or picture beside the moon (or none)
   fresnel set unit c|f
@@ -228,6 +232,18 @@ impl Paths {
     fn notices(&self) -> PathBuf {
         self.state.join("notices.json")
     }
+    /// What you had before the welcome, while it is open.
+    fn greeting(&self) -> PathBuf {
+        self.state.join("welcome.json")
+    }
+    /// Panels put away by a clean slate, for undo.
+    fn attic(&self) -> PathBuf {
+        self.state.join("before-welcome")
+    }
+    /// What can be taken back, oldest first.
+    fn history(&self) -> PathBuf {
+        self.state.join("undo.json")
+    }
     fn plasmarc(&self) -> PathBuf {
         self.config.join("plasmarc")
     }
@@ -257,7 +273,10 @@ impl Paths {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+/// Goes up when there is something new to greet everybody with.
+const WELCOME: u8 = 2;
+
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 struct Options {
     mode: Mode,
@@ -278,6 +297,8 @@ struct Options {
     /// Yours, beside the moon.
     sky_picture: Option<PathBuf>,
     weather: bool,
+    /// The dashboard may ask for the weather, without a card on the desktop.
+    forecast: bool,
     layout: Layout,
     /// The light in the panels that follows the cursor.
     glow: bool,
@@ -297,6 +318,8 @@ struct Options {
     yours: Option<Scene>,
     /// Your own versions of the scenes.
     scenes: BTreeMap<String, Scene>,
+    /// The welcome you have seen.
+    welcomed: u8,
 }
 
 impl Options {
@@ -334,6 +357,7 @@ impl Default for Options {
             sky_still: false,
             sky_picture: None,
             weather: false,
+            forecast: false,
             layout: Layout::Islands,
             glow: true,
             vitals_left: false,
@@ -348,6 +372,7 @@ impl Default for Options {
             scene: None,
             yours: None,
             scenes: BTreeMap::new(),
+            welcomed: 0,
         }
     }
 }
@@ -389,7 +414,10 @@ fn program() -> Result<PathBuf> {
 /// What the widgets were written by. They call the program by its full path,
 /// so a move counts as a change too.
 fn mark() -> Result<String> {
-    Ok(format!("{VERSION} {}", program()?.display()))
+    // Two builds can carry the same number while a version is being tested.
+    let me = program()?;
+    let (size, date) = stamp(&me);
+    Ok(format!("{VERSION} {size} {date} {}", me.display()))
 }
 
 fn read_json<T: for<'a> Deserialize<'a>>(p: &Path) -> Result<Option<T>> {
@@ -733,6 +761,12 @@ fn app(p: &Paths, page: &str) -> Result<()> {
             .args(["--apptype", "widget"])
             .arg(&file)
             .env("QT_QUICK_CONTROLS_STYLE", "Basic")
+            // Qt's runner hands KWin its own badge, which then beats the prism
+            // from our desktop file. Without this it has no way to.
+            .env(
+                "QT_WAYLAND_DISABLED_INTERFACES",
+                "xdg_toplevel_icon_manager_v1",
+            )
             .spawn();
         match child {
             Ok(mut c) => {
@@ -764,15 +798,27 @@ fn await_page(p: &Paths) -> Result<()> {
 
 fn quit(p: &Paths) -> Result<()> {
     off(p)?;
+    close_window(p);
+    Ok(())
+}
+
+/// Close the Fresnel window, if one is open.
+fn close_window(p: &Paths) {
     // Only a window that is really open holds the lock.
-    if let Ok(f) = fs::File::open(p.app_lock())
-        && f.try_lock().is_err()
+    let open = || fs::File::open(p.app_lock()).is_ok_and(|f| f.try_lock().is_err());
+    if open()
         && let Ok(pid) = fs::read_to_string(p.app_lock())
         && pid.parse::<u32>().is_ok_and(|n| n > 1)
     {
         let _ = Command::new("kill").arg(&pid).status();
+        // Whoever opens the next one finds the way free.
+        for _ in 0..40 {
+            if !open() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
-    Ok(())
 }
 
 fn library(p: &Paths, opt: &Options) -> Library {
@@ -1091,6 +1137,7 @@ fn bar_on(p: &Paths, opt: &Options) -> Result<()> {
     };
     let done = swap().and_then(|saved| {
         pane::write(&p.pane(), &program()?)?;
+        pane::write_clock(&p.widget(pane::CLOCK), &program()?)?;
         let active: Active = read_json(&p.active())?.unwrap_or_default();
         dress(p, opt, &active)?;
         aim_notices(p, true);
@@ -1231,6 +1278,7 @@ fn bar_rearrange(p: &Paths, mut saved: bar::Saved, to: Option<Layout>) -> Result
         saved.version = mark()?;
         let exe = program()?;
         pane::write(&p.pane(), &exe)?;
+        pane::write_clock(&p.widget(pane::CLOCK), &exe)?;
         for id in pane::WIDGETS {
             if p.widget(id).exists() {
                 pane::write_widget(&p.widget(id), id, &exe)?;
@@ -1307,6 +1355,7 @@ fn bar_off(p: &Paths) -> Result<()> {
         }
         corner_back(p, &saved)?;
         let _ = fs::remove_dir_all(p.pane());
+        let _ = fs::remove_dir_all(p.widget(pane::CLOCK));
         let _ = fs::rename(p.bar(), p.state.join("bar.last.json"));
         let _ = fs::remove_file(spare(&p.bar()));
         Ok(())
@@ -1334,6 +1383,7 @@ fn standard_bar(p: &Paths) -> Result<()> {
     }
     t.save(&p.plasmarc())?;
     let _ = fs::remove_dir_all(p.pane());
+    let _ = fs::remove_dir_all(p.widget(pane::CLOCK));
     let _ = fs::remove_file(p.bar());
     let _ = fs::remove_file(spare(&p.bar()));
     Ok(())
@@ -1430,10 +1480,12 @@ fn on(p: &Paths, agreed: bool) -> Result<()> {
 }
 
 fn switch_on(p: &Paths) -> Result<()> {
+    let fresh_start;
     {
         let _l = lock(p)?;
         let saved = read_either::<Before>(&p.saved());
         let fresh = saved.is_none() && !wearing(p)?;
+        fresh_start = fresh;
         match saved {
             None if fresh => write_twice(&p.saved(), &Before::capture(p)?)?,
             // The old look is lost, so going back means KDE's defaults.
@@ -1478,6 +1530,12 @@ fn switch_on(p: &Paths) -> Result<()> {
         }
     }
     let opt: Options = read_json(&p.options())?.unwrap_or_default();
+    // A window from before an update knows neither the new panels nor the new
+    // buttons.
+    let older = match read_json::<bar::Saved>(&p.bar()).ok().flatten() {
+        Some(saved) => saved.version != mark()?,
+        None => false,
+    };
     if opt.panels {
         let _l = lock(p)?;
         if let Err(e) = bar_on(p, &opt) {
@@ -1508,6 +1566,18 @@ fn switch_on(p: &Paths) -> Result<()> {
     write_atomic(&p.config.join("systemd/user").join(UNIT), unit.as_bytes())?;
     let follow = systemctl(&["daemon-reload"])
         .and_then(|()| systemctl(&["enable", UNIT]).and_then(|()| systemctl(&["restart", UNIT])));
+    if older {
+        close_window(p);
+    }
+    let news = p.state.join("news");
+    if !fresh_start
+        && opt.welcomed < WELCOME
+        && fs::read_to_string(&news).unwrap_or_default() != WELCOME.to_string()
+    {
+        // Once, for people whose update came through pacman.
+        let _ = write_atomic(&news, WELCOME.to_string().as_bytes());
+        let _ = plasma::notify("Fresnel 2.0 is here", "Open Fresnel to see what's new.");
+    }
     match follow {
         Ok(()) => println!("Glass is on, and it will follow your wallpaper."),
         Err(e) => println!(
@@ -1564,6 +1634,10 @@ fn off(p: &Paths) -> Result<()> {
     let _ = fs::remove_file(p.config.join("systemd/user").join(UNIT));
     let _ = fs::remove_file(p.keeper());
     let _ = fs::remove_file(p.daylight());
+    // Another day, another start: undo reaches back to `on`, not further.
+    let _ = fs::remove_file(p.history());
+    let _ = fs::remove_file(p.greeting());
+    let _ = fs::remove_dir_all(p.attic());
     wake_skwd(p);
     keep(wake(p), "waking the other shell");
     if let Some(e) = trouble {
@@ -2058,6 +2132,269 @@ fn scene(p: &Paths, args: &[&str]) -> Result<()> {
     widgets(p, &opt, true)
 }
 
+/// Take the last change back.
+fn undo(p: &Paths) -> Result<()> {
+    if !p.saved().exists() {
+        bail!("glass is off; run `fresnel on` first");
+    }
+    let mut all: Vec<undo::Step> = read_json(&p.history()).ok().flatten().unwrap_or_default();
+    let step = all.pop().context("nothing to take back")?;
+    // Off the list first: a step that fails must not block the ones below it.
+    write_json(&p.history(), &all)?;
+    if let Some(back) = &step.back {
+        let back: Vec<&str> = back.iter().map(String::as_str).collect();
+        obey(p, &back)?;
+    } else {
+        go_back(p, &step)?;
+    }
+    println!("Taken back: {}", step.what);
+    Ok(())
+}
+
+/// Make things as this step found them.
+fn go_back(p: &Paths, step: &undo::Step) -> Result<()> {
+    let was: Options = read_json(&p.options())?.unwrap_or_default();
+    let mut now = serde_json::to_value(&was)?;
+    if let Some(o) = now.as_object_mut() {
+        o.extend(step.was.clone());
+    }
+    let mut opt: Options = serde_json::from_value(now)?;
+    let touched = |keys: &[&str]| keys.iter().any(|k| step.was.contains_key(*k));
+    write_json(&p.options(), &opt)?;
+    {
+        let _l = lock(p)?;
+        if let Some(attic) = &step.panels {
+            let _ = widgets(p, &was, false);
+            unshelve(p, attic, &opt)?;
+        } else if touched(&["panels"]) {
+            let _ = widgets(p, &was, false);
+            if opt.panels {
+                bar_on(p, &opt)?;
+            } else {
+                bar_off(p)?;
+            }
+        }
+        if touched(&["apps"]) && !opt.apps {
+            thaw(p)?;
+        }
+        let hung = step.wall.as_ref().filter(|w| w.exists());
+        if hung.is_some() || touched(&["mode", "glass", "wallpaper", "apps"]) {
+            // With colours from a fixed picture, the wallpaper only hangs.
+            let known = hung
+                .filter(|_| opt.wallpaper.is_none())
+                .and_then(|w| library(p, &opt).find(&w.to_string_lossy()).ok())
+                .filter(|k| Some(&k.path) == hung);
+            if known.is_none()
+                && let Some(w) = hung
+            {
+                plasma::hang(w)?;
+            }
+            apply_wall(p, true, known.as_ref())?;
+        }
+        if touched(&["tiling"]) {
+            tiling_load(p, opt.tiling)?;
+        }
+        if touched(&["layout"]) {
+            relayout(p, &mut opt)?;
+        }
+        widgets(p, &opt, true)?;
+    }
+    if touched(&["panels", "daylight"]) {
+        // Not dressed anew: the look from before is back already.
+        if opt.daylight {
+            let day = sky::is_day(weather::now() as f64, &opt.here().0);
+            write_json(&p.daylight(), &day)?;
+        }
+        let _ = systemctl(&["restart", UNIT]);
+    }
+    if let Some(gone) = step.wall.as_ref().filter(|w| !w.exists()) {
+        bail!("the picture from before is gone: {}", gone.display());
+    }
+    Ok(())
+}
+
+const LAYOUTS: [Layout; 4] = [
+    Layout::Islands,
+    Layout::Classic,
+    Layout::Side,
+    Layout::Focus,
+];
+
+/// Move a file if it is there; whatever sat in its new place goes.
+fn shift(from: &Path, to: &Path) -> Result<()> {
+    if from.exists() {
+        fs::rename(from, to).with_context(|| format!("moving {}", from.display()))?;
+    }
+    Ok(())
+}
+
+/// Put every arrangement of yours, and where your widgets sat, in the attic.
+fn shelve(p: &Paths, attic: &Path) -> Result<()> {
+    for file in LAYOUTS.map(|l| p.mine_of(l)).iter().chain([&p.places()]) {
+        shift(file, &attic.join(file.file_name().unwrap_or_default()))?;
+    }
+    Ok(())
+}
+
+/// The other way round, and your panels go up again.
+fn unshelve(p: &Paths, attic: &Path, opt: &Options) -> Result<()> {
+    let back = |file: PathBuf| shift(&attic.join(file.file_name().unwrap_or_default()), &file);
+    let up = p.bar().exists();
+    let _ = fs::remove_file(p.mine_of(opt.layout));
+    back(p.mine_of(opt.layout))?;
+    if !opt.panels {
+        bar_off(p)?;
+    } else if up {
+        let saved = read_json::<bar::Saved>(&p.bar())?.context("the note about your panels")?;
+        bar_rearrange(p, saved, Some(opt.layout))?;
+    } else {
+        bar_on(p, opt)?;
+    }
+    // Last, because changing the panels wrote the fresh ones down.
+    for file in LAYOUTS.map(|l| p.mine_of(l)) {
+        back(file)?;
+    }
+    back(p.places())?;
+    let _ = fs::remove_dir_all(attic);
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize)]
+struct Greeting {
+    options: serde_json::Value,
+    wall: Option<PathBuf>,
+    /// Never used on this account before, so there is nothing to clear.
+    new: bool,
+}
+
+/// The welcome: `begin` notes what you have, `skip` gives it back, and `done`
+/// makes a clean slate around what you picked.
+fn welcome(p: &Paths, what: &str) -> Result<()> {
+    if !p.saved().exists() {
+        bail!("glass is off; run `fresnel on` first");
+    }
+    let note = p.greeting();
+    let begun: Option<Greeting> = read_json(&note).ok().flatten();
+    if what == "begin" {
+        // Closed half way last time? Then the note from then is the true one.
+        let begun = match begun {
+            Some(b) => b,
+            None => Greeting {
+                new: !p.options().exists(),
+                options: Remember::options(p).context("reading your settings")?,
+                wall: plasma::wallpaper().ok(),
+            },
+        };
+        write_json(&note, &begun)?;
+        println!("{}", serde_json::json!({ "new": begun.new }));
+        return Ok(());
+    }
+    let begun = begun.context("the welcome isn't open")?;
+    let wall = plasma::wallpaper().ok();
+    let mut step = undo::Step {
+        what: "the welcome".into(),
+        was: undo::touched(
+            &begun.options,
+            &Remember::options(p).context("reading your settings")?,
+        ),
+        wall: begun
+            .wall
+            .clone()
+            .filter(|w| wall.as_ref().is_some_and(|n| n != w)),
+        at: weather::now(),
+        back: None,
+        panels: None,
+    };
+    if what == "skip" {
+        if !step.was.is_empty() || step.wall.is_some() {
+            go_back(p, &step)?;
+        }
+    } else {
+        step.panels = clean_slate(p, begun.new)?;
+        step.was = undo::touched(
+            &begun.options,
+            &Remember::options(p).context("reading your settings")?,
+        );
+        let mut all: Vec<undo::Step> = read_json(&p.history()).ok().flatten().unwrap_or_default();
+        undo::push(&mut all, step);
+        write_json(&p.history(), &all)?;
+    }
+    let mut opt: Options = read_json(&p.options())?.unwrap_or_default();
+    opt.welcomed = WELCOME;
+    write_json(&p.options(), &opt)?;
+    let _ = fs::remove_file(note);
+    Ok(())
+}
+
+/// Everything as new, but for what you just picked and what is truly yours:
+/// favourites, folders, your town, your scenes and the words on the note.
+/// Says where the old panels are.
+fn clean_slate(p: &Paths, new: bool) -> Result<Option<PathBuf>> {
+    let was: Options = read_json(&p.options())?.unwrap_or_default();
+    let opt = Options {
+        mode: was.mode,
+        layout: was.layout,
+        walls: was.walls.clone(),
+        default_walls: was.default_walls,
+        favourites: was.favourites.clone(),
+        place: was.place.clone(),
+        fahrenheit: was.fahrenheit,
+        scenes: was.scenes.clone(),
+        sky_picture: was.sky_picture.clone(),
+        note_size: was.note_size,
+        forecast: was.forecast || was.weather,
+        ..Options::default()
+    };
+    let attic = p.attic();
+    let mut shelved = None;
+    {
+        let _l = lock(p)?;
+        let saved = read_json::<bar::Saved>(&p.bar())?;
+        let plain = new
+            && saved.as_ref().is_some_and(|s| {
+                match (Ini::load(&p.applets()), Ini::load(&p.views())) {
+                    (Ok(a), Ok(v)) => bar::untouched(&a, &v, s),
+                    _ => false,
+                }
+            });
+        if !plain {
+            let _ = widgets(p, &was, false);
+            let _ = fs::remove_dir_all(&attic);
+            fs::create_dir_all(&attic)?;
+            shelve(p, &attic)?;
+            let done = match saved {
+                Some(s) => bar_rearrange(p, s, Some(opt.layout)),
+                None => bar_on(p, &opt),
+            };
+            if let Err(e) = done {
+                // Your panels stand as they did; put their company back too.
+                for file in LAYOUTS.map(|l| p.mine_of(l)).iter().chain([&p.places()]) {
+                    let _ = shift(&attic.join(file.file_name().unwrap_or_default()), file);
+                }
+                let _ = widgets(p, &was, true);
+                return Err(e);
+            }
+            // The ones that were up have just been written down.
+            let last = p.mine_of(opt.layout);
+            shift(&last, &attic.join(last.file_name().unwrap_or_default()))?;
+            shelved = Some(attic);
+        }
+        write_json(&p.options(), &opt)?;
+        if was.glass != opt.glass || was.apps != opt.apps || was.wallpaper.is_some() {
+            apply_wall(p, true, None)?;
+        }
+        if was.tiling != opt.tiling {
+            tiling_load(p, opt.tiling)?;
+        }
+        widgets(p, &opt, true)?;
+    }
+    if was.daylight || !was.panels {
+        let _ = fs::remove_file(p.daylight());
+        let _ = systemctl(&["restart", UNIT]);
+    }
+    Ok(shelved)
+}
+
 /// Bring the panels to the layout in `opt`. If that fails the old one stays,
 /// and the settings say so.
 fn relayout(p: &Paths, opt: &mut Options) -> Result<()> {
@@ -2363,6 +2700,9 @@ fn state(p: &Paths) -> Result<()> {
             "sky_still": opt.sky_still,
             "sky_picture": opt.sky_picture,
             "weather": opt.weather,
+            // The dashboard's own question; a card on the desktop answers it too.
+            "forecast": opt.forecast || opt.weather,
+            "welcome": opt.welcomed < WELCOME,
             "unit": if opt.fahrenheit { "f" } else { "c" },
             "place": here.0.name,
             "guessed": here.1,
@@ -2372,6 +2712,8 @@ fn state(p: &Paths) -> Result<()> {
             "day_wall": opt.day_wall,
             "night_wall": opt.night_wall,
             "scene": opt.scene,
+            // What `fresnel undo` would take back.
+            "undo": read_json::<Vec<undo::Step>>(&p.history()).ok().flatten().and_then(|a| a.last().map(|s| s.what.clone())),
             "way_out": report::way_out(&program()?, &p.home),
             "scenes": scenes,
             // Never used on this account: the app switches it on by itself.
@@ -2392,9 +2734,11 @@ fn state(p: &Paths) -> Result<()> {
 fn step_outside(args: &[String]) -> Result<bool> {
     let restarts = matches!(
         args.first().map(String::as_str),
-        Some("on" | "off" | "quit" | "toggle" | "app" | "scene" | "rest" | "wake")
-    ) || (args.first().is_some_and(|a| a == "set")
-        && args.get(1).is_some_and(|a| a == "panels" || a == "layout"));
+        Some("on" | "off" | "quit" | "toggle" | "app" | "scene" | "rest" | "wake" | "undo")
+    ) || (args.first().is_some_and(|a| a == "welcome")
+        && args.get(1).is_some_and(|a| a != "begin"))
+        || (args.first().is_some_and(|a| a == "set")
+            && args.get(1).is_some_and(|a| a == "panels" || a == "layout"));
     let inside = fs::read_to_string("/proc/self/cgroup")
         .is_ok_and(|c| c.contains("plasma-plasmashell.service") || c.contains(UNIT))
         || std::env::var_os("FRESNEL_TEST_INSIDE").is_some();
@@ -2542,6 +2886,10 @@ fn set(p: &Paths, key: &str, value: &str) -> Result<()> {
             }
             return Ok(());
         }
+        ("forecast", "on" | "off") => {
+            o.forecast = value == "on";
+            return write_json(&p.options(), &o);
+        }
         ("tiling", "on" | "off" | "toggle") => {
             o.tiling = if value == "toggle" {
                 !o.tiling
@@ -2587,45 +2935,122 @@ fn run() -> Result<()> {
         return Ok(());
     }
     let p = Paths::new()?;
-    match a[..] {
-        ["on"] => on(&p, false),
-        ["on", "--take-over"] => on(&p, true),
+    let before = Remember::start(&p, &a);
+    let done = obey(&p, &a);
+    if let Some(b) = before {
+        // Also after trouble: half a change is worth taking back too.
+        b.finish(&p);
+    }
+    done
+}
+
+/// What stood before a command that changes something.
+struct Remember {
+    what: &'static str,
+    options: serde_json::Value,
+    wall: Option<PathBuf>,
+    back: Option<Vec<String>>,
+}
+
+impl Remember {
+    fn start(p: &Paths, args: &[&str]) -> Option<Self> {
+        // The welcome is one step, whatever you try on the way.
+        let what = undo::name(args).filter(|_| p.saved().exists() && !p.greeting().exists())?;
+        Some(Remember {
+            back: Self::back(args),
+            what,
+            options: Self::options(p)?,
+            wall: plasma::wallpaper().ok(),
+        })
+    }
+    /// Panels and tray icons live with Plasma, so ask it how they are.
+    fn back(args: &[&str]) -> Option<Vec<String>> {
+        let all = matches!(args, ["panels" | "tray", ..]).then(|| panels::list().ok())??;
+        let words = |w: &[&str]| w.iter().map(|w| (*w).to_owned()).collect();
+        match *args {
+            ["panels", id, key, new] => {
+                let p = all["panels"]
+                    .as_array()?
+                    .iter()
+                    .find(|p| p["id"].to_string() == id)?;
+                let old = match (key, p["hide"].as_str()?) {
+                    ("size", _) => p["size"].to_string(),
+                    (_, "autohide") => "always".into(),
+                    (_, "dodgewindows") => "dodge".into(),
+                    (_, "none") => "never".into(),
+                    _ => return None,
+                };
+                (old != new).then(|| words(&["panels", id, key, &old]))
+            }
+            ["tray", id, how] => {
+                let t = all["tray"].as_array()?.iter().find(|t| t["id"] == id)?;
+                let old = if t["shown"] == true { "show" } else { "tuck" };
+                (old != how).then(|| words(&["tray", id, old]))
+            }
+            _ => None,
+        }
+    }
+    fn options(p: &Paths) -> Option<serde_json::Value> {
+        let o: Options = read_json(&p.options()).ok()?.unwrap_or_default();
+        serde_json::to_value(o).ok()
+    }
+    fn finish(self, p: &Paths) {
+        let Some(now) = Self::options(p) else { return };
+        let wall = plasma::wallpaper().ok();
+        let step = undo::Step {
+            what: self.what.into(),
+            was: undo::touched(&self.options, &now),
+            wall: self.wall.filter(|w| wall.as_ref().is_some_and(|n| n != w)),
+            at: weather::now(),
+            back: self.back,
+            panels: None,
+        };
+        let mut all: Vec<undo::Step> = read_json(&p.history()).ok().flatten().unwrap_or_default();
+        undo::push(&mut all, step);
+        let _ = write_json(&p.history(), &all);
+    }
+}
+
+fn obey(p: &Paths, a: &[&str]) -> Result<()> {
+    match *a {
+        ["on"] => on(p, false),
+        ["on", "--take-over"] => on(p, true),
         ["rest"] if p.saved().exists() => {
-            take_over(&p, true)?;
-            free_keys(&p);
+            take_over(p, true)?;
+            free_keys(p);
             Ok(())
         }
-        ["keys", ref rest @ ..] => shortcuts(&p, rest),
-        ["report"] => tell(&p, false),
-        ["report", "--json"] => tell(&p, true),
-        ["wake"] => wake_beside(&p),
-        ["off"] => off(&p),
-        ["quit"] => quit(&p),
+        ["keys", ref rest @ ..] => shortcuts(p, rest),
+        ["report"] => tell(p, false),
+        ["report", "--json"] => tell(p, true),
+        ["wake"] => wake_beside(p),
+        ["off"] => off(p),
+        ["quit"] => quit(p),
         ["toggle"] => {
             if p.saved().exists() {
-                off(&p)
+                off(p)
             } else {
-                on(&p, false).inspect_err(|e| {
+                on(p, false).inspect_err(|e| {
                     let _ = plasma::notify("Fresnel is still off", &format!("{e:#}"));
                 })
             }
         }
-        ["refresh"] => refresh(&p),
-        ["status"] => status(&p),
-        ["app"] => app(&p, ""),
+        ["refresh"] => refresh(p),
+        ["status"] => status(p),
+        ["app"] => app(p, ""),
         [
             "app",
             page @ ("wallpapers" | "look" | "panels" | "widgets" | "scenes" | "help"),
-        ] => app(&p, page),
+        ] => app(p, page),
         // The open window waits here to be sent to a page.
-        ["listen"] => await_page(&p),
+        ["listen"] => await_page(p),
         ["vitals"] => {
             println!("{}", vitals::read(Path::new("/")));
             Ok(())
         }
-        ["note", ref rest @ ..] => note(&p, rest),
-        ["scene", ref rest @ ..] => scene(&p, rest),
-        ["place", ref rest @ ..] => place(&p, rest),
+        ["note", ref rest @ ..] => note(p, rest),
+        ["scene", ref rest @ ..] => scene(p, rest),
+        ["place", ref rest @ ..] => place(p, rest),
         ["panels"] => {
             println!("{}", panels::list()?);
             Ok(())
@@ -2650,10 +3075,12 @@ fn run() -> Result<()> {
             Ok(())
         }
         ["edit"] => plasma::edit_mode(),
-        ["state"] => state(&p),
-        ["watch"] => watch(&p),
-        ["set", k, v] => set(&p, k, v),
-        ["wall", ref rest @ ..] => wall(&p, rest),
+        ["state"] => state(p),
+        ["watch"] => watch(p),
+        ["undo"] => undo(p),
+        ["welcome", what @ ("begin" | "done" | "skip")] => welcome(p, what),
+        ["set", k, v] => set(p, k, v),
+        ["wall", ref rest @ ..] => wall(p, rest),
         // Draws the skin into a folder without touching the desktop.
         ["render", wall, mode, dir] => {
             let mode = if mode == "light" {

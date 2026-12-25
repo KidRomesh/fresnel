@@ -31,7 +31,11 @@ fn name(p: &Value) -> String {
         })
     };
     let tasks = has("icontasks") || has("taskmanager");
-    match (tasks, has("systemtray"), has("digitalclock")) {
+    match (
+        tasks,
+        has("systemtray"),
+        has("digitalclock") || has("fresnel.clock"),
+    ) {
         (true, true, _) => "Taskbar".into(),
         (true, ..) => "Dock".into(),
         (_, true, true) => "Top bar".into(),

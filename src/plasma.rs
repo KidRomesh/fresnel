@@ -105,6 +105,7 @@ pub fn widgets(want: &Wanted) -> Result<Vec<(String, Place)>> {
          var ps = panels(); for (var i = 0; i < ps.length; i++) {{ \
            var p = ps[i], v = p.widgets(V); \
            if (v.length) {{ if (want.vitals === p.location) {{ want.vitals = null; nudge(v[0]); }} else p.remove(); continue; }} \
+           p.widgets('{}').forEach(nudge); \
            var g = p.widgets(G); \
            if (want.glow && !g.length) p.addWidget(G); \
            for (var j = want.glow ? 1 : 0; j < g.length; j++) g[j].remove(); }} \
@@ -120,6 +121,7 @@ pub fn widgets(want: &Wanted) -> Result<Vec<(String, Place)>> {
         serde_json::to_string(want)?,
         crate::pane::VITALS,
         crate::pane::GLOW,
+        crate::pane::CLOCK,
     );
     let said = evaluate(&js)?;
     if said.lines().next_back().map(str::trim) != Some("ok") {

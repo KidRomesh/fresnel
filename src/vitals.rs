@@ -53,6 +53,7 @@ pub fn read(root: &Path) -> Value {
         "mem": memory(root),
         "fan": chips.iter().filter_map(|c| highest(c, "fan")).max(),
         "battery": battery(root),
+        "disk": disk(root),
     })
 }
 
@@ -87,6 +88,29 @@ fn memory(root: &Path) -> Value {
     };
     let total = get("MemTotal:");
     json!({ "used": total.saturating_sub(get("MemAvailable:")), "total": total })
+}
+
+/// The disk your files are on.
+fn disk(root: &Path) -> Value {
+    if root != Path::new("/") {
+        return json!({});
+    }
+    let home = std::env::var_os("HOME").unwrap_or_else(|| "/".into());
+    let mut c = Command::new("df");
+    c.args(["-Pk", "--"]).arg(home);
+    c.output()
+        .ok()
+        .and_then(|o| parse_df(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_else(|| json!({}))
+}
+
+fn parse_df(text: &str) -> Option<Value> {
+    // Device names may have spaces, so count from the percent sign.
+    let words: Vec<&str> = text.lines().nth(1)?.split_whitespace().collect();
+    let at = words.iter().position(|w| w.ends_with('%'))?;
+    let n = |back: usize| words.get(at.checked_sub(back)?)?.parse::<u64>().ok();
+    let (used, free) = (n(2)? * 1024, n(1)? * 1024);
+    Some(json!({ "used": used, "total": used + free }))
 }
 
 fn battery(root: &Path) -> Value {
@@ -162,6 +186,14 @@ fn parse_nvidia(line: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_disk() {
+        let out = "Filesystem 1024-blocks Used Available Capacity Mounted on\nmy disk 1000 600 300 67% /home\n";
+        let want = json!({ "used": 600 * 1024, "total": 900 * 1024 });
+        assert_eq!(parse_df(out), Some(want));
+        assert_eq!(parse_df("df: no\n"), None);
+    }
 
     #[test]
     fn reads_a_laptop() {

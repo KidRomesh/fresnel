@@ -20,7 +20,7 @@ For Plasma 6 on Wayland.
 sudo pacman -U ./fresnel-*.pkg.tar.zst
 ```
 
-pacman brings everything it needs. Open **Fresnel** from your launcher and it switches on by itself, the first time only. Esc hides the window; the tray icon brings it back.
+pacman brings everything it needs. Open **Fresnel** from your launcher and it switches on by itself, the first time only, and asks what you like in four short steps. Esc hides the window; the tray icon brings it back.
 
 **Fedora (new, please report):** run the release's setup file as yourself. It builds Fresnel into your home folder, for your account only.
 
@@ -39,6 +39,8 @@ The same file builds the package from source on Arch.
 - **Glass** that keeps the wallpaper's colours: airy in light mode, deep in dark mode, and never so clear that text stops being readable.
 - **Wallpapers** on a shelf. Hang one and everything takes its colours. Nine come along; add your own folder, pick by colour, mark favourites, or follow the sun: light by day, dark by night.
 - **Four layouts:** Islands (clock on top, tray and dock hide), Classic (one bar at the bottom), Side dock, and Focus (everything hides). Add panels and widgets of your own; each layout remembers them.
+- **The day behind the clock.** Click the clock: music, calendar with your KDE events, weather, vitals. Click a card and it opens large.
+- **Undo.** Every change can be taken back: Ctrl+Z, or `fresnel undo`.
 - **Widgets:** vitals that slide out of the screen's edge, the weather, a living sky with room for a GIF of yours, a sticky note. They rest when you don't look.
 - **Scenes:** Work, Gaming, Night. One click in the tray, one click back.
 - **Tiling** when you want it (Meta+Shift+T).
@@ -47,7 +49,7 @@ The same file builds the package from source on Arch.
 
 ## Privacy
 
-Fresnel sends nothing anywhere, with one exception. The weather widget is off until you switch it on; then it asks [Open-Meteo.com](https://open-meteo.com/) for the weather, which means sending the coordinates of your town (or of your time zone's city, until you say where you are). Searching for a town sends its name there. Weather data by Open-Meteo.com, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Sun and moon are worked out on your machine.
+Fresnel sends nothing anywhere, with one exception. The weather is off until you switch it on, in the dashboard or as a widget; then it asks [Open-Meteo.com](https://open-meteo.com/) for the weather, which means sending the coordinates of your town (or of your time zone's city, until you say where you are). Searching for a town sends its name there. Weather data by Open-Meteo.com, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Sun and moon are worked out on your machine. The dashboard shows the cover your music player names; for streaming players that picture comes from their own server, as in KDE's media widget.
 
 ## Next to another shell
 
@@ -79,7 +81,7 @@ It needs no root to run, and does not touch icons, fonts or your session.
 
 ## Building
 
-`cargo test`, `cargo build --release`. `install.sh` puts a build in `~/.local` without pacman. To release: set the version in `Cargo.toml` and `packaging/PKGBUILD`, write the changelog, push a tag like `v1.5.3`, and the GitHub Action makes the package.
+`cargo test`, `cargo build --release`. `install.sh` puts a build in `~/.local` without pacman. To release: set the version in `Cargo.toml` and `packaging/PKGBUILD`, write the changelog, push a tag like `v2.0.0`, and the GitHub Action makes the package.
 
 ## About
 

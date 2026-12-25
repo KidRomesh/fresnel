@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.0.0
+
+- **The day behind the clock.** Click the clock and it drops down: what is playing, a calendar with the events you have in KDE, the weather, and the machine. Click a card to open it large, Esc to go back. It rests while it is closed. KDE's own clock returns when you quit.
+- The clock shows the weather beside the time, so KDE's weather widget and its empty margin are gone from our panels.
+- **Choose your calendars** right in the calendar: holidays, astronomical events, or whatever else KDE has. The clock keeps the font and size you gave KDE's.
+- The Fresnel window shows its own icon when you switch windows, not Qt's.
+- Pop-ups have rounder corners, to match the cards, and the blur no longer peeks out past the rim of panels.
+- **Undo.** One click, Ctrl+Z or `fresnel undo` takes the last change back: wallpaper, colours, layouts, scenes, widgets, panel sizes, tray icons. Twenty steps.
+- **A welcome** in four steps, for everybody once: shade, layout, wallpaper, and how to find your way. Each pick shows on your desktop at once. If you had Fresnel already, *Keep my setup* leaves everything as it is but the clock; finishing gives you a clean slate, and Undo brings your arrangement back.
+- The weather can live in the dashboard alone. Nothing is asked for before you say so.
+
 ## 1.5.3
 
 - **Notifications stay on the screen.** With the tray on a short panel in a corner, KDE let them run past the edge, close button and all. They now open in that corner. A place you chose yourself stays, and quitting puts KDE's setting back.

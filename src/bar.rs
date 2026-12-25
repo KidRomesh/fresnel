@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 /// Goes up when the arrangement below changes; `fresnel on` then rebuilds it.
-pub const LAYOUT: u32 = 7;
+pub const LAYOUT: u32 = 9;
 
 type Group = (String, Vec<String>);
 
@@ -225,7 +225,9 @@ const KICKOFF: &str = "org.kde.plasma.kickoff";
 pub const DASH: &str = "org.kde.plasma.kickerdash";
 const LAUNCHERS: [&str; 3] = [DASH, KICKOFF, "org.kde.plasma.kicker"];
 const SPACER: &str = "org.kde.plasma.panelspacer";
-const CLOCK: &str = "org.kde.plasma.digitalclock";
+const CLOCK: &str = crate::pane::CLOCK;
+/// The one it takes the place of, and the settings of.
+const KDE_CLOCK: &str = "org.kde.plasma.digitalclock";
 const WEATHER: &str = "org.kde.plasma.weather";
 const TRAY: &str = "org.kde.plasma.systemtray";
 const TASKS: &str = "org.kde.plasma.icontasks";
@@ -234,12 +236,13 @@ const MINIMIZE: &str = "org.kde.plasma.minimizeall";
 
 /// Stock pieces the new layout replaces. Anything else in the old taskbar is
 /// something you added yourself, so it moves to the right island.
-const REPLACED: [&str; 14] = [
+const REPLACED: [&str; 15] = [
     PANE,
     KICKOFF,
     "org.kde.plasma.kicker",
     DASH,
     CLOCK,
+    KDE_CLOCK,
     WEATHER,
     TRAY,
     TASKS,
@@ -260,17 +263,19 @@ fn islands(dash: bool, layout: Layout) -> Vec<Island> {
     let clock = || {
         widget(
             CLOCK,
-            &[CLOCK],
+            &[CLOCK, KDE_CLOCK],
             &[
                 ("Appearance", "showDate", "true"),
                 ("Appearance", "dateDisplayFormat", "BesideTime"),
                 ("Appearance", "dateFormat", "custom"),
                 ("Appearance", "customDateFormat", "ddd d MMM"),
                 ("Appearance", "use24hFormat", "0"),
+                // KDE's weather widget sat beside it and brought an empty
+                // margin; the clock draws the cloud itself now.
+                ("Appearance", "showWeather", "true"),
             ],
         )
     };
-    let weather = || widget(WEATHER, &[WEATHER], &[]);
     let tray = || widget(TRAY, &[TRAY], &[]);
     let spacer = || widget(SPACER, &[], &[]);
     // The dashboard follows our colours instead of plain black.
@@ -296,7 +301,7 @@ fn islands(dash: bool, layout: Layout) -> Vec<Island> {
         Layout::Islands | Layout::Focus => {
             let hide = u8::from(layout == Layout::Focus);
             vec![
-                island(3, CENTRE, 36, hide, vec![clock(), weather()]),
+                island(3, CENTRE, 36, hide, vec![clock()]),
                 island(3, RIGHT, 36, 1, vec![tray()]),
                 island(4, CENTRE, 54, 1, vec![launcher(), tasks(SNUG)]),
             ]
@@ -308,19 +313,13 @@ fn islands(dash: bool, layout: Layout) -> Vec<Island> {
                 CENTRE,
                 46,
                 0,
-                vec![launcher(), tasks(WIDE), weather(), tray(), clock()],
+                vec![launcher(), tasks(WIDE), tray(), clock()],
             )
         }],
         Layout::Side => vec![
             Island {
                 fill: true,
-                ..island(
-                    3,
-                    CENTRE,
-                    32,
-                    0,
-                    vec![spacer(), clock(), weather(), spacer(), tray()],
-                )
+                ..island(3, CENTRE, 32, 0, vec![spacer(), clock(), spacer(), tray()])
             },
             island(5, CENTRE, 54, 0, vec![launcher(), tasks(SNUG)]),
         ],
@@ -379,12 +378,15 @@ fn unpack(
         return None;
     }
     let mut saved = away(applets, views, ids);
-    for (ini, groups) in [(applets, &mine.panels), (views, &mine.views)] {
+    for (ini, groups) in [(&mut *applets, &mine.panels), (views, &mine.views)] {
         for (name, body) in groups {
             ini.put_group(name, Some(body));
         }
     }
     saved.ours = mine.ours();
+    if mine.layout < 9 {
+        wind(applets, &saved.ours.iter().map(u32::to_string).collect());
+    }
     saved.layout = LAYOUT;
     saved.shape = mine.shape;
     saved.arrangement = layout;
@@ -518,6 +520,9 @@ pub fn rearrange(applets: &mut Ini, views: &mut Ini, saved: &mut Saved, dash: bo
     let ids: BTreeSet<String> = saved.ours.iter().map(u32::to_string).collect();
     if !saved.shape.is_empty() && shape(applets, views, &ids) != saved.shape {
         // You made it your own, so an update leaves it alone.
+        if saved.layout < 9 {
+            wind(applets, &ids);
+        }
         saved.layout = LAYOUT;
         return;
     }
@@ -667,6 +672,13 @@ pub fn return_corner(kwin: &mut Ini, old: &[(String, String, Option<String>)]) {
     }
 }
 
+/// Are the panels just as we made them?
+pub fn untouched(applets: &Ini, views: &Ini, saved: &Saved) -> bool {
+    let (mut a, mut v) = (applets.clone(), views.clone());
+    strip(&mut a, &mut v);
+    saved.layout == LAYOUT && shape(&a, &v, &panel_ids(&a)) == saved.shape
+}
+
 /// Every widget of this kind, in panels and on desktops.
 fn find(ini: &Ini, id: &str) -> Vec<String> {
     ini.groups()
@@ -676,18 +688,46 @@ fn find(ini: &Ini, id: &str) -> Vec<String> {
         .collect()
 }
 
+/// In panels you arranged yourself, only the clock changes: same place, same
+/// settings, ours. The weather we had put beside it is part of it now.
+fn wind(applets: &mut Ini, ids: &BTreeSet<String>) {
+    for g in find(applets, KDE_CLOCK) {
+        if part(&g, 1).is_some_and(|i| ids.contains(i)) {
+            applets.set(&g, "plugin", CLOCK);
+        }
+    }
+    for g in find(applets, CLOCK) {
+        let home = part(&g, 1).unwrap_or_default().to_owned();
+        if !ids.contains(&home) {
+            continue;
+        }
+        for w in find(applets, WEATHER) {
+            if part(&w, 1) == Some(&home) {
+                pluck(applets, &w);
+                let page = format!("{g}[Configuration][Appearance]");
+                applets.set(&page, "showWeather", "true");
+            }
+        }
+    }
+}
+
+/// Take one widget out of its panel.
+fn pluck(applets: &mut Ini, g: &str) {
+    lift(applets, |n| within(n, g));
+    let page = format!(
+        "{}[General]",
+        g.split("[Applets]").next().unwrap_or_default()
+    );
+    if let (Some(order), Some(id)) = (applets.get(&page, "AppletOrder"), part(g, 3)) {
+        let kept: Vec<&str> = order.split(';').filter(|i| *i != id).collect();
+        applets.set(&page, "AppletOrder", &kept.join(";"));
+    }
+}
+
 /// Take the glow out of every panel.
 fn dim(applets: &mut Ini) {
     for g in find(applets, crate::pane::GLOW) {
-        lift(applets, |n| within(n, &g));
-        let page = format!(
-            "{}[General]",
-            g.split("[Applets]").next().unwrap_or_default()
-        );
-        if let (Some(order), Some(id)) = (applets.get(&page, "AppletOrder"), part(&g, 3)) {
-            let kept: Vec<&str> = order.split(';').filter(|i| *i != id).collect();
-            applets.set(&page, "AppletOrder", &kept.join(";"));
-        }
+        pluck(applets, &g);
     }
 }
 
@@ -846,22 +886,18 @@ mod tests {
     fn rearranging_keeps_new_settings_and_the_way_back() {
         let (mut a, mut v) = (Ini::parse(APPLETS), Ini::parse(VIEWS));
         let mut s = install(&mut a, &mut v, true, None, Layout::Islands);
-        let weather = a
-            .groups()
-            .into_iter()
-            .find(|g| a.get(g, "plugin").as_deref() == Some(WEATHER))
-            .unwrap();
+        let clock = find(&a, CLOCK)[0].clone();
         a.set(
-            &format!("{weather}[Configuration][WeatherStation]"),
-            "placeDisplayName",
-            "Chennai",
+            &format!("{clock}[Configuration][Appearance]"),
+            "fontFamily",
+            "Mono",
         );
         a.set("[Containments][950]", "location", "5");
         a.set("[Containments][950]", "plugin", "org.kde.panel");
         let before = s.ours.clone();
         rearrange(&mut a, &mut v, &mut s, true);
         assert!(s.ours.iter().all(|i| !before.contains(i)));
-        assert_eq!(a.text().matches("placeDisplayName=Chennai").count(), 1);
+        assert_eq!(a.text().matches("fontFamily=Mono").count(), 1);
         assert!(
             a.group_lines("[Containments][950]").is_some(),
             "a panel you added yourself stays"
@@ -949,6 +985,47 @@ TopRight=None
         assert_eq!(s.layout, LAYOUT);
         remove(&mut a, &mut v, &s);
         assert_eq!(map(&a), map(&Ini::parse(APPLETS)));
+    }
+
+    #[test]
+    fn everyone_gets_the_new_clock() {
+        let old = APPLETS.replace(
+            "[Containments][2][General]",
+            "[Containments][2][Applets][10]\nplugin=org.kde.plasma.digitalclock\n\n\
+[Containments][2][Applets][10][Configuration][Appearance]\nuse24hFormat=2\nenabledCalendarPlugins=holidaysevents\n\n[Containments][2][General]",
+        );
+        let (mut a, mut v) = (Ini::parse(&old), Ini::parse(VIEWS));
+        let mut s = install(&mut a, &mut v, true, None, Layout::Classic);
+        assert!(!a.text().contains(KDE_CLOCK));
+        assert!(a.text().contains("enabledCalendarPlugins=holidaysevents"));
+        // As 1.5 left it, with a widget of your own in it.
+        let home = find(&a, CLOCK)[0].clone();
+        a.set(&home, "plugin", KDE_CLOCK);
+        let beside = format!("{}[Applets][940]", container(s.ours[0]));
+        a.set(&beside, "plugin", WEATHER);
+        a.set(
+            &format!("{}[Applets][950]", container(s.ours[0])),
+            "plugin",
+            "my.notes",
+        );
+        s.layout = 7;
+        let ours = s.ours.clone();
+        rearrange(&mut a, &mut v, &mut s, true);
+        assert_eq!(s.ours, ours, "your arrangement stays");
+        assert_eq!(a.get(&home, "plugin").as_deref(), Some(CLOCK));
+        assert!(a.text().contains("my.notes"));
+        assert!(!a.text().contains(WEATHER) && a.text().contains("showWeather=true"));
+        // The same for one that was put away.
+        a.set(&home, "plugin", KDE_CLOCK);
+        let mut mine = remove(&mut a, &mut v, &s);
+        assert_eq!(
+            map(&a),
+            map(&Ini::parse(&old)),
+            "your own desktop keeps KDE's"
+        );
+        mine.layout = 7;
+        install(&mut a, &mut v, true, Some(mine), Layout::Classic);
+        assert_eq!(a.get(&home, "plugin").as_deref(), Some(CLOCK));
     }
 
     #[test]

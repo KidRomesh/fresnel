@@ -69,14 +69,32 @@ Window {
     visible: false
     // No title bar: drag any empty spot to move, any edge to resize.
     flags: Qt.Window | Qt.FramelessWindowHint
+    // Panels can change while you are elsewhere, in KDE's own edit mode too.
+    onActiveChanged: if (active && page === "panels" && !busy && !greeting) measure()
     readonly property bool filled: visibility === Window.Maximized || visibility === Window.FullScreen
     readonly property int corner: filled ? 0 : 20
     property bool leaving: false
+    readonly property string undoable: now.on ? now.undo ?? "" : ""
+    function undo() {
+        if (undoable === "" || asking || leavingAsked || greeting) {
+            return;
+        }
+        problem = "";
+        run(["undo"], null, "Taking back: " + undoable + "…");
+        run(["state"], out => now = JSON.parse(out));
+        reload(false);
+        if (page === "panels") {
+            measure();
+        }
+    }
 
     // Day or night can fall in many ways: a switch, a scene, a new town, or
     // the sun itself while this window is open. The colours follow them all.
     property string toned: ""
     onNowChanged: {
+        if (now.on && now.welcome && !begun) {
+            greet();
+        }
         if (toned !== "" && toned !== now.mode) {
             reload(false);
         }
@@ -91,8 +109,35 @@ Window {
         onTriggered: if (!win.busy) win.run(["state"], out => win.now = JSON.parse(out))
     }
 
+    // The welcome: everybody sees it once. Leaving it early keeps what you had.
+    property bool greeting: false
+    property bool begun: false
+    property bool newcomer: true
+    property int leaf: 0
+    function greet() {
+        begun = true;
+        run(["welcome", "begin"], out => {
+            newcomer = JSON.parse(out).new;
+            leaf = 0;
+            greeting = true;
+            reload(false);
+        });
+    }
+    function depart(done) {
+        greeting = false;
+        problem = "";
+        queue = queue.filter((j, i) => i === 0 && busy);
+        run(["welcome", done ? "done" : "skip"], null, done ? "Making it yours…" : "Keeping your setup…");
+        run(["state"], out => now = JSON.parse(out));
+        reload(false);
+        measure();
+    }
+
     // Finish what is running first: half a switch is worse than a late goodbye.
     onClosing: close => {
+        if (greeting) {
+            depart(false);
+        }
         if (busy) {
             close.accepted = false;
             leaving = true;
@@ -100,6 +145,12 @@ Window {
         }
     }
 
+    Shortcut {
+        sequences: [StandardKey.Undo]
+        // In a text field it belongs to the text.
+        enabled: !(win.activeFocusItem instanceof TextInput)
+        onActivated: win.undo()
+    }
     Shortcut {
         sequence: "Escape"
         onActivated: {
@@ -156,8 +207,8 @@ Window {
     }
 
     // One command at a time, in order.
-    function run(args, done, label) {
-        queue.push({ args: args, done: done, label: label ?? "" });
+    function run(args, done, label, failed) {
+        queue.push({ args: args, done: done, label: label ?? "", failed: failed });
         step();
     }
     function step() {
@@ -184,7 +235,11 @@ Window {
                 job.done(String(data.stdout));
             }
         } else {
-            problem = String(data.stderr).trim().replace(/^fresnel: /, "") || "That didn't work.";
+            const said = String(data.stderr).trim().replace(/^fresnel: /, "") || "That didn't work.";
+            // Whoever asked may know better than to complain.
+            if (!job.failed || !job.failed(said)) {
+                problem = said;
+            }
         }
         step();
     }
@@ -215,12 +270,23 @@ Window {
         run(["panels"], out => panels = JSON.parse(out));
     }
     // Shown at once; Plasma follows a moment later.
-    function tune(bar, to, args) {
+    function tune(bar, to, args, again) {
         panels = { panels: panels.panels.map(p => p.id === bar.id ? Object.assign({}, p, to) : p), tray: panels.tray };
         const want = ["panels", String(bar.id)].concat(args);
         queue = queue.filter((j, i) => i === 0 && busy || j.args.slice(0, 3).join() !== want.slice(0, 3).join());
         problem = "";
-        run(want);
+        run(want, () => {
+            if (queue.length === 0) run(["state"], out => now = JSON.parse(out));
+        }, "", said => {
+            // Built anew meanwhile? Then the one with this name is meant.
+            if (again || !said.startsWith("there is no panel")) return false;
+            run(["panels"], out => {
+                panels = JSON.parse(out);
+                const same = panels.panels.filter(p => p.name === bar.name);
+                if (same.length === 1) tune(same[0], to, args, true);
+            });
+            return true;
+        });
     }
     function resize(bar, by) {
         const size = Math.max(24, Math.min(120, bar.size + by));
@@ -230,6 +296,7 @@ Window {
         panels = { panels: panels.panels, tray: panels.tray.map(t => t.id === icon.id ? Object.assign({}, t, { shown: !t.shown }) : t) };
         problem = "";
         run(["tray", icon.id, icon.shown ? "tuck" : "show"]);
+        run(["state"], out => now = JSON.parse(out));
     }
     function onOff(on) {
         return on ? "on" : "off";
@@ -719,6 +786,7 @@ Window {
     }
 
     ColumnLayout {
+        visible: !win.greeting
         anchors.fill: parent
         anchors.margins: 22
         anchors.bottomMargin: 40
@@ -1702,6 +1770,15 @@ Window {
             name: "help"
             Line {
                 first: true
+                text: "Welcome"
+                hint: "Choose a look from the start, or see again how things work"
+                Chip {
+                    text: "Show it"
+                    enabled: !win.busy
+                    onClicked: win.greet()
+                }
+            }
+            Line {
                 text: "Something's wrong?"
                 hint: win.told === null ? "Checks everything and writes one file. It changes nothing and sends nothing" : win.told.bad.length === 0 ? "All " + win.told.count + " checks are fine. Details are in fresnel-report.txt in your home folder" : win.told.bad.length + " of " + win.told.count + " checks failed. Details are in fresnel-report.txt in your home folder"
                 Chip {
@@ -1819,6 +1896,7 @@ Window {
     }
 
     Row {
+        visible: !win.greeting
         anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 9 }
         spacing: 10
         Word {
@@ -1826,6 +1904,39 @@ Window {
             font.pixelSize: 12
             opacity: 0.8
             text: "Esc hides Fresnel in the tray"
+        }
+        Word {
+            anchors.verticalCenter: parent.verticalCenter
+            visible: back.visible
+            font.pixelSize: 12
+            opacity: 0.5
+            text: "·"
+        }
+        C.AbstractButton {
+            id: back
+            anchors.verticalCenter: parent.verticalCenter
+            visible: win.undoable !== ""
+            enabled: !win.busy
+            opacity: enabled ? 1 : 0.6
+            implicitWidth: backText.implicitWidth + 12
+            implicitHeight: 22
+            Accessible.name: "Undo: " + win.undoable
+            HoverHandler { cursorShape: Qt.PointingHandCursor }
+            background: Rectangle {
+                radius: height / 2
+                color: win.alpha(win.ink, back.down ? 0.2 : back.hovered ? 0.14 : 0)
+                border.width: back.visualFocus ? 1 : 0
+                border.color: win.ink
+            }
+            contentItem: Word {
+                id: backText
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                font.pixelSize: 12
+                font.underline: true
+                text: "Undo: " + win.undoable
+            }
+            onClicked: win.undo()
         }
         Word {
             anchors.verticalCenter: parent.verticalCenter
@@ -1855,6 +1966,267 @@ Window {
                 text: "Quit Fresnel"
             }
             onClicked: win.leavingAsked = true
+        }
+    }
+
+    // The welcome. Every pick shows on the desktop at once; only "Done" makes
+    // it stay.
+    component Pick: C.AbstractButton {
+        id: pick
+        property bool here: false
+        default property alias picture: frame.data
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        Accessible.name: text + (here ? ", chosen" : "")
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
+        background: Rectangle {
+            radius: 16
+            color: win.alpha(win.ink, pick.here ? 0.14 : pick.hovered ? 0.1 : 0.05)
+            border.width: pick.here || pick.visualFocus ? 2 : 1
+            border.color: pick.here ? win.accent : win.alpha(win.ink, pick.visualFocus ? 1 : 0.12)
+        }
+        contentItem: ColumnLayout {
+            spacing: 0
+            Item {
+                id: frame
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.margins: 12
+                Layout.bottomMargin: 0
+            }
+            Word {
+                Layout.fillWidth: true
+                Layout.margins: 10
+                horizontalAlignment: Text.AlignHCenter
+                font.weight: pick.here ? Font.DemiBold : Font.Normal
+                text: pick.text
+            }
+        }
+    }
+    component Tip: RowLayout {
+        property alias about: about.text
+        property alias how: how.text
+        Layout.fillWidth: true
+        spacing: 20
+        Word {
+            id: about
+            Layout.fillWidth: true
+            font.pixelSize: 16
+        }
+        Rectangle {
+            implicitWidth: how.implicitWidth + 28
+            implicitHeight: 36
+            radius: 10
+            color: win.alpha(win.accent, 0.18)
+            border.width: 1
+            border.color: win.alpha(win.accent, 0.5)
+            Word {
+                id: how
+                anchors.centerIn: parent
+                font.weight: Font.DemiBold
+            }
+        }
+    }
+    ColumnLayout {
+        id: hello
+        // One picture of each kind of colour, and the one that hangs.
+        readonly property var samples: {
+            const all = win.walls.slice().sort((a, b) => a.hue - b.hue);
+            const most = 8, some = [];
+            for (let i = 0; i < Math.min(most, all.length); ++i) {
+                some.push(all[Math.floor(i * all.length / Math.min(most, all.length))]);
+            }
+            const hung = win.walls.find(w => w.path === first);
+            if (hung && !some.some(w => w.path === hung.path)) {
+                some[0] = hung;
+            }
+            return some;
+        }
+        // Stays while you try others, so the pictures keep their places.
+        property string first: ""
+        visible: win.greeting
+        onVisibleChanged: if (visible) {
+            first = win.current;
+            next.forceActiveFocus();
+        }
+        anchors { top: parent.top; bottom: parent.bottom; horizontalCenter: parent.horizontalCenter; topMargin: 44; bottomMargin: 28 }
+        width: Math.min(parent.width - 80, 820)
+        spacing: 6
+
+        Word {
+            Layout.fillWidth: true
+            horizontalAlignment: Text.AlignHCenter
+            font.pixelSize: 28
+            font.weight: Font.DemiBold
+            text: [win.newcomer ? "Welcome to Fresnel" : "Fresnel 2.0 is here", "Where should things sit?", "Pick a wallpaper", "Good to know"][win.leaf]
+        }
+        Word {
+            Layout.fillWidth: true
+            horizontalAlignment: Text.AlignHCenter
+            font.pixelSize: 15
+            opacity: 0.8
+            text: [win.newcomer ? "Which do you like better?" : "Start fresh in four steps, or keep your setup. Which do you like better?", "Look at your desktop: it follows. The panels blink for a moment", "Everything takes its colours", "You find all of this again on the Help page"][win.leaf]
+        }
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.topMargin: 22
+            Layout.bottomMargin: 22
+
+            RowLayout {
+                anchors { fill: parent; leftMargin: 60; rightMargin: 60 }
+                visible: win.leaf === 0
+                spacing: 18
+                uniformCellSizes: true
+                Repeater {
+                    model: [["dark", "Dark", "#1b1f2e", "#e9ebf5"], ["light", "Light", "#eef2fa", "#1d2433"]]
+                    Pick {
+                        id: shade
+                        required property var modelData
+                        text: modelData[1]
+                        here: win.now.mode === modelData[0]
+                        onClicked: if (!here) win.change(["set", "mode", modelData[0]], "Changing the look…")
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: 10
+                            color: shade.modelData[2]
+                            Column {
+                                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 28 }
+                                spacing: 14
+                                Repeater {
+                                    model: [0.55, 0.85, 0.7]
+                                    Rectangle {
+                                        required property real modelData
+                                        required property int index
+                                        width: parent.width * modelData
+                                        height: 10
+                                        radius: 5
+                                        color: index === 0 ? win.accent : win.alpha(Qt.color(shade.modelData[3]), 0.55)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            GridLayout {
+                anchors { fill: parent; leftMargin: 60; rightMargin: 60 }
+                visible: win.leaf === 1
+                columns: 2
+                rowSpacing: 14
+                columnSpacing: 18
+                uniformCellWidths: true
+                uniformCellHeights: true
+                Repeater {
+                    model: [["islands", "Islands: clock on top, the rest slides in"], ["classic", "Classic: one bar at the bottom"], ["side", "Side dock: a dock on the left"], ["focus", "Focus: everything hides"]]
+                    Pick {
+                        id: place
+                        required property var modelData
+                        text: modelData[1]
+                        here: win.now.panels && win.now.layout === modelData[0]
+                        onClicked: {
+                            if (!win.now.panels) win.rearrange(["set", "panels", "on"], "Bringing the panels…");
+                            if (!here) win.rearrange(["set", "layout", modelData[0]], "Moving the panels…");
+                        }
+                        Mini {
+                            anchors.centerIn: parent
+                            width: Math.min(parent.width, parent.height * 1.6)
+                            height: width / 1.6
+                            layout: place.modelData[0]
+                            lit: place.here
+                        }
+                    }
+                }
+            }
+            GridLayout {
+                anchors.fill: parent
+                visible: win.leaf === 2
+                columns: 4
+                rowSpacing: 14
+                columnSpacing: 14
+                uniformCellWidths: true
+                uniformCellHeights: true
+                Repeater {
+                    model: hello.samples
+                    Pick {
+                        id: sample
+                        required property var modelData
+                        text: win.name(modelData.path)
+                        here: win.current === modelData.path
+                        onClicked: if (!here) win.hang(modelData)
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: 10
+                            color: sample.modelData.window
+                            clip: true
+                            Image {
+                                anchors.fill: parent
+                                source: win.url(sample.modelData.thumb)
+                                fillMode: Image.PreserveAspectCrop
+                                asynchronous: true
+                            }
+                        }
+                    }
+                }
+            }
+            ColumnLayout {
+                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 60; rightMargin: 60 }
+                visible: win.leaf === 3
+                spacing: 22
+                Tip { about: "Open your apps"; how: "Meta key" }
+                Tip { about: "Music, calendar, weather and vitals"; how: "Click the clock" }
+                Tip { about: "Didn't like a change?"; how: "Undo, or Ctrl+Z" }
+                Tip { about: "Change anything"; how: "The prism in the tray" }
+                Tip { about: "Your old desktop back"; how: "Quit Fresnel" }
+            }
+        }
+        Word {
+            Layout.fillWidth: true
+            horizontalAlignment: Text.AlignHCenter
+            font.pixelSize: 13
+            opacity: 0.75
+            text: win.doing !== "" ? win.doing : win.newcomer ? " " : win.leaf === 3 ? "Done puts new panels up. Your own arrangement is kept, and Undo brings it back" : "Nothing is final before the last step"
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: 6
+            spacing: 10
+            Chip {
+                text: win.newcomer ? "Skip" : "Keep my setup"
+                onClicked: win.depart(false)
+            }
+            Item { Layout.fillWidth: true }
+            Row {
+                spacing: 8
+                Repeater {
+                    model: 4
+                    Rectangle {
+                        required property int index
+                        width: index === win.leaf ? 22 : 8
+                        height: 8
+                        radius: 4
+                        color: index === win.leaf ? win.accent : win.alpha(win.ink, 0.25)
+                    }
+                }
+            }
+            Item { Layout.fillWidth: true }
+            Chip {
+                visible: win.leaf > 0
+                text: "Back"
+                onClicked: win.leaf -= 1
+            }
+            Chip {
+                id: next
+                strong: true
+                text: win.leaf === 3 ? "Done" : "Next"
+                onClicked: {
+                    if (win.leaf === 3) {
+                        win.depart(true);
+                    } else {
+                        win.leaf += 1;
+                    }
+                }
+            }
         }
     }
 

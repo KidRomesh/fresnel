@@ -7,7 +7,7 @@ use std::fmt::Write;
 use std::path::Path;
 
 /// Goes up when the drawing changes, so Plasma never shows a cached old one.
-const ART: u8 = 6;
+const ART: u8 = 8;
 
 pub fn name(mode: Mode, alpha: f32, colours: &[u8]) -> String {
     // A short fingerprint (FNV), enough to tell two palettes apart.
@@ -89,7 +89,8 @@ fn frame(r: f32, alpha: f32, shadow: bool, mode: Mode) -> String {
             o,
             "<g id=\"mask-{n}\"><rect x=\"{x}\" y=\"{y}\" width=\"{pw}\" height=\"{ph}\" fill=\"#000\" fill-opacity=\"0\"/>\
             <path fill=\"#000\" d=\"{}\"/></g>",
-            shape(c, w, x, y, pw, ph, 0.0)
+            // KDE blurs in whole steps; a pixel inside, they hide under the rim.
+            shape(c, w, x, y, pw, ph, 1.0)
         );
     }
     // Only for pop-ups. Plasma hangs a panel's shadow on its whole window, and
@@ -199,7 +200,7 @@ fn frame(r: f32, alpha: f32, shadow: bool, mode: Mode) -> String {
 pub fn write(dir: &Path, name: &str, mode: Mode, alpha: f32) -> Result<()> {
     let panel = frame(14.0, alpha, false, mode);
     // Pop-ups hold text and controls, so their glass stays thicker.
-    let popup = frame(6.0, 1.0 - (1.0 - alpha) * 0.5, true, mode);
+    let popup = frame(16.0, 1.0 - (1.0 - alpha) * 0.5, true, mode);
     for sub in ["", "translucent/"] {
         write_atomic(
             &dir.join(format!("{sub}widgets/panel-background.svg")),
@@ -216,7 +217,7 @@ pub fn write(dir: &Path, name: &str, mode: Mode, alpha: f32) -> Result<()> {
     )?;
     let meta = serde_json::json!({
         "KPlugin": { "Id": name, "Name": "Fresnel glass", "Description": "Frosted panels and pop-ups",
-            "Authors": [{ "Name": "Romi and Mithra" }], "Version": "1.5.3", "License": "MIT", "EnabledByDefault": true },
+            "Authors": [{ "Name": "Romi and Mithra" }], "Version": "2.0.0", "License": "MIT", "EnabledByDefault": true },
         "X-Plasma-API": "5.0"
     });
     write_atomic(
@@ -236,6 +237,17 @@ mod tests {
             assert!(!frame(14.0, 0.6, false, mode).contains("shadow-"));
             assert!(frame(6.0, 0.8, true, mode).contains("shadow-top"));
         }
+    }
+
+    #[test]
+    fn blur_ends_under_the_rim() {
+        let svg = frame(14.0, 0.6, false, Mode::Dark);
+        let left = |id: &str| {
+            let at = svg.find(&format!("id=\"{id}\"")).unwrap();
+            let path = &svg[at..][svg[at..].find(" d=\"M").unwrap() + 5..];
+            path.split(' ').next().unwrap().parse::<f32>().unwrap()
+        };
+        assert_eq!((left("left"), left("mask-left")), (0.0, 101.0));
     }
 
     #[test]

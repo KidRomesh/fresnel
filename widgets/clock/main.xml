@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kcfg xmlns="http://www.kde.org/standards/kcfg/1.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.kde.org/standards/kcfg/1.0 http://www.kde.org/standards/kcfg/1.0/kcfg.xsd">
+  <kcfgfile name=""/>
+  <group name="General">
+    <entry name="tick" type="Int">
+      <label>Fresnel changes this when the widget should read its settings again.</label>
+      <default>0</default>
+    </entry>
+  </group>
+  <!-- The same names as KDE's clock uses, so its settings carry over. -->
+  <group name="Appearance">
+    <entry name="showSeconds" type="Enum">
+      <choices><choice name="Never"/><choice name="ToolTip"/><choice name="Always"/></choices>
+      <default>1</default>
+    </entry>
+    <entry name="showDate" type="Bool"><default>true</default></entry>
+    <entry name="dateFormat" type="string"><default>shortDate</default></entry>
+    <entry name="customDateFormat" type="string"><default>ddd d</default></entry>
+    <entry name="dateDisplayFormat" type="Enum">
+      <choices name="Settings::dateDisplayFormat"><choice name="Adaptive"/><choice name="BesideTime"/><choice name="BelowTime"/></choices>
+      <default>0</default>
+    </entry>
+    <entry name="use24hFormat" type="UInt"><default>1</default></entry>
+    <entry name="autoFontAndSize" type="Bool"><default>true</default></entry>
+    <entry name="fontFamily" type="string"><default></default></entry>
+    <entry name="boldText" type="Bool"><default>false</default></entry>
+    <entry name="fontWeight" type="Int"><default>400</default></entry>
+    <entry name="fontSize" type="Int"><default>10</default></entry>
+    <entry name="italicText" type="Bool"><default>false</default></entry>
+    <entry name="firstDayOfWeek" type="Int"><default>-1</default></entry>
+    <entry name="enabledCalendarPlugins" type="StringList"><default></default></entry>
+    <entry name="showWeather" type="Bool"><default>false</default></entry>
+    <entry name="pin" type="Bool"><default>false</default></entry>
+  </group>
+</kcfg>

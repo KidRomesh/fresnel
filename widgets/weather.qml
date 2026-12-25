@@ -95,6 +95,8 @@ PlasmoidItem {
                         Layout.fillWidth: true
                         font.pixelSize: 15
                         font.weight: Font.DemiBold
+                        fontSizeMode: Text.HorizontalFit
+                        minimumPixelSize: 10
                         text: root.now?.text ?? ""
                     }
                     Word {
