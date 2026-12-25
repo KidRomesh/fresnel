@@ -1,6 +1,7 @@
 /* The weather on frosted glass: now, and the four days after.
    Asks at most every half hour, and only while it is there to be seen. */
 import QtQuick
+import QtQuick.Effects
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.core as PlasmaCore
@@ -48,6 +49,18 @@ PlasmoidItem {
             elide: Text.ElideRight
         }
 
+        // Icon themes draw clouds white; on light glass they need a shadow.
+        component Sign: Kirigami.Icon {
+            layer.enabled: frost.ground.hslLightness > 0.5
+            layer.effect: MultiEffect {
+                shadowEnabled: true
+                shadowColor: frost.ink
+                shadowOpacity: 0.75
+                shadowBlur: 0.25
+                shadowVerticalOffset: 1
+            }
+        }
+
         Frost {
             id: frost
             anchors.fill: parent
@@ -91,7 +104,7 @@ PlasmoidItem {
                         text: root.now?.place ?? ""
                     }
                 }
-                Kirigami.Icon {
+                Sign {
                     Layout.preferredWidth: 48
                     Layout.preferredHeight: 48
                     source: root.now?.icon ?? ""
@@ -127,7 +140,7 @@ PlasmoidItem {
                             // The place's own calendar day, wherever this computer is.
                             text: Qt.locale().dayName(new Date((day.modelData.at + root.now.offset) * 1000).getUTCDay(), Locale.ShortFormat)
                         }
-                        Kirigami.Icon {
+                        Sign {
                             Layout.alignment: Qt.AlignHCenter
                             Layout.preferredWidth: 22
                             Layout.preferredHeight: 22

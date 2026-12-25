@@ -30,7 +30,7 @@ bash fresnel-*-setup.sh
 
 The same file builds the package from source on Arch.
 
-**Leaving:** *Quit Fresnel* in the tray brings your own wallpaper, colours and panels back. `sudo pacman -Rs fresnel` uninstalls it, and does the same first if it was on.
+**Leaving:** *Quit Fresnel*, in the window or the tray, brings your own wallpaper, colours and panels back. `sudo pacman -Rs fresnel` uninstalls it, and does the same first if it was on.
 
 ## What you get
 
@@ -39,7 +39,7 @@ The same file builds the package from source on Arch.
 - **Glass** that keeps the wallpaper's colours: airy in light mode, deep in dark mode, and never so clear that text stops being readable.
 - **Wallpapers** on a shelf. Hang one and everything takes its colours. Nine come along; add your own folder, pick by colour, mark favourites, or follow the sun: light by day, dark by night.
 - **Four layouts:** Islands (clock on top, tray and dock hide), Classic (one bar at the bottom), Side dock, and Focus (everything hides). Add panels and widgets of your own; each layout remembers them.
-- **Widgets:** vitals that slide out of the screen's edge, the weather, the sky, a sticky note. They sleep when you don't look.
+- **Widgets:** vitals that slide out of the screen's edge, the weather, a living sky with room for a GIF of yours, a sticky note. They rest when you don't look.
 - **Scenes:** Work, Gaming, Night. One click in the tray, one click back.
 - **Tiling** when you want it (Meta+Shift+T).
 
@@ -57,7 +57,7 @@ On Hyprland and other compositors Fresnel can't run: it needs Plasma.
 
 ## If something looks wrong
 
-Run `fresnel off`. It works from a text console too (Ctrl+Alt+F3, log in, run it). `fresnel status` says what needs attention, and `fresnel help` lists every command.
+Run `fresnel off`. It works from a text console too (Ctrl+Alt+F3, log in, run it). **Help > Something's wrong?**, or `fresnel report`, checks everything and writes `~/fresnel-report.txt`: please attach it when you report a problem. It leaves out names of people, places and pictures, but read it before you share it. `fresnel help` lists every command.
 
 While glass is on, your old look is in `~/.local/state/fresnel` (`before.json` and `bar.json`, each with a spare copy).
 
@@ -79,7 +79,7 @@ It needs no root to run, and does not touch icons, fonts or your session.
 
 ## Building
 
-`cargo test`, `cargo build --release`. `install.sh` puts a build in `~/.local` without pacman. To release: set the version in `Cargo.toml` and `packaging/PKGBUILD`, write the changelog, push a tag like `v1.4.1`, and the GitHub Action makes the package.
+`cargo test`, `cargo build --release`. `install.sh` puts a build in `~/.local` without pacman. To release: set the version in `Cargo.toml` and `packaging/PKGBUILD`, write the changelog, push a tag like `v1.5.2`, and the GitHub Action makes the package.
 
 ## About
 

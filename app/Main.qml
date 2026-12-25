@@ -14,6 +14,10 @@ Window {
     property var now: ({ on: false, mode: "dark", glass: 45, apps: false, tiling: false, panels: false, wallpaper: "", rivals: [], rested: [], may_wake: true, vitals: false, note: false, vitals_side: "right", vitals_hide: [], note_size: 15, sky: false, weather: false, unit: "c", place: "", guessed: true, layout: "islands", glow: true, daylight: false, day_wall: null, night_wall: null, scene: null, scenes: {}, fresh: false })
     property var panels: ({ panels: [], tray: [] })
     property var found: []
+    property var keys: []
+    property var told: null
+    property bool leavingAsked: false
+    readonly property string wayOut: now.way_out ?? "fresnel off"
     property bool starred: false
     property string family: ""
     readonly property var families: [["red", "#e5484d"], ["orange", "#f28c38"], ["yellow", "#f2c94c"], ["green", "#3fb77a"], ["blue", "#4c8df6"], ["purple", "#8b6cf0"], ["pink", "#ee7fb5"], ["grey", "#9aa0aa"]]
@@ -38,6 +42,8 @@ Window {
             shelf.forceActiveFocus();
         } else if (page === "panels") {
             measure();
+        } else if (page === "help") {
+            run(["keys", "--json"], out => keys = JSON.parse(out), "Asking KDE about its keys…");
         }
     }
 
@@ -97,7 +103,9 @@ Window {
     Shortcut {
         sequence: "Escape"
         onActivated: {
-            if (win.asking) {
+            if (win.leavingAsked) {
+                win.leavingAsked = false;
+            } else if (win.asking) {
                 win.asking = false;
             } else if (win.problem !== "") {
                 win.problem = "";
@@ -276,7 +284,7 @@ Window {
             disconnectSource(source);
             const to = String(data.stdout).trim();
             if (data["exit code"] === 0) {
-                if (["wallpapers", "look", "panels", "widgets", "scenes"].includes(to)) {
+                if (["wallpapers", "look", "panels", "widgets", "scenes", "help"].includes(to)) {
                     win.page = to;
                 }
                 again.start();
@@ -568,6 +576,42 @@ Window {
         }
     }
     // Inside unfolded options: a word and some chips.
+    // A command, with a button that copies it.
+    component Typed: Rectangle {
+        id: typed
+        property string text
+        Layout.fillWidth: true
+        implicitHeight: 48
+        radius: 12
+        color: win.alpha(win.accent, 0.16)
+        border.width: 1
+        border.color: win.alpha(win.accent, 0.55)
+        TextEdit {
+            id: clip
+            visible: false
+            text: typed.text
+        }
+        RowLayout {
+            anchors { fill: parent; leftMargin: 16; rightMargin: 6 }
+            Word {
+                Layout.fillWidth: true
+                font.family: "monospace"
+                font.pixelSize: 16
+                font.weight: Font.DemiBold
+                text: typed.text
+            }
+            Chip {
+                property bool done: false
+                implicitHeight: 36
+                text: done ? "Copied ✓" : "Copy"
+                onClicked: {
+                    clip.selectAll();
+                    clip.copy();
+                    done = true;
+                }
+            }
+        }
+    }
     component Option: RowLayout {
         id: option
         property string text
@@ -685,7 +729,7 @@ Window {
             spacing: 4
 
             Repeater {
-                model: [["wallpapers", "Wallpapers"], ["look", "Look"], ["panels", "Panels"], ["widgets", "Widgets"], ["scenes", "Scenes"]]
+                model: [["wallpapers", "Wallpapers"], ["look", "Look"], ["panels", "Panels"], ["widgets", "Widgets"], ["scenes", "Scenes"], ["help", "Help"]]
                 Tab {
                     required property var modelData
                     text: modelData[1]
@@ -1471,6 +1515,36 @@ Window {
                     Accessible.name: "Sky"
                     onFlip: on => win.change(["set", "sky", win.onOff(on)], on ? "Looking up…" : "Putting the sky away…")
                 }
+                more: [
+                    Option {
+                        text: "Motion"
+                        Repeater {
+                            model: [["on", "Alive", false], ["off", "Still", true]]
+                            Chip {
+                                required property var modelData
+                                implicitHeight: 32
+                                text: modelData[1]
+                                checked: (win.now.sky_still ?? false) === modelData[2]
+                                onClicked: win.change(["set", "sky-motion", modelData[0]])
+                            }
+                        }
+                    },
+                    Option {
+                        text: "By the moon"
+                        Chip {
+                            implicitHeight: 32
+                            text: win.now.sky_picture ? win.name(win.now.sky_picture) : "Your GIF or picture…"
+                            checked: !!win.now.sky_picture
+                            onClicked: friends.open()
+                        }
+                        Chip {
+                            implicitHeight: 32
+                            visible: !!win.now.sky_picture
+                            text: "Remove"
+                            onClicked: win.change(["set", "sky-picture", "none"])
+                        }
+                    }
+                ]
             }
             Line {
                 text: "Sticky note"
@@ -1624,6 +1698,100 @@ Window {
             }
         }
 
+        Page {
+            name: "help"
+            Line {
+                first: true
+                text: "Something's wrong?"
+                hint: win.told === null ? "Checks everything and writes one file. It changes nothing and sends nothing" : win.told.bad.length === 0 ? "All " + win.told.count + " checks are fine. Details are in fresnel-report.txt in your home folder" : win.told.bad.length + " of " + win.told.count + " checks failed. Details are in fresnel-report.txt in your home folder"
+                Chip {
+                    visible: win.told !== null
+                    text: "Open the file"
+                    onClicked: Qt.openUrlExternally(win.url(win.told.file))
+                }
+                Chip {
+                    text: win.told === null ? "Check" : "Again"
+                    enabled: !win.busy
+                    onClicked: {
+                        win.problem = "";
+                        win.run(["report", "--json"], out => win.told = JSON.parse(out), "Looking at everything…");
+                    }
+                }
+            }
+            Repeater {
+                model: win.told?.bad ?? []
+                Line {
+                    required property var modelData
+                    text: "✗  " + modelData.what
+                    hint: modelData.cure
+                }
+            }
+            Line {
+                text: "Way out"
+                hint: "If the window won't open, this brings your old desktop back. Works in any terminal"
+                Typed {
+                    Layout.preferredWidth: 330
+                    Layout.fillWidth: false
+                    text: win.wayOut
+                }
+            }
+            Line {
+                id: keyboard
+                readonly property int missing: win.keys.filter(k => k.missing).length
+                text: "Keys"
+                hint: missing > 0 ? missing + " have no key. Another shell may have taken them" : "KDE's own shortcuts. Change them in System Settings > Keyboard > Shortcuts"
+                Chip {
+                    visible: keyboard.missing > 0
+                    strong: true
+                    text: "Give KDE its keys back"
+                    enabled: !win.busy
+                    onClicked: {
+                        win.problem = "";
+                        win.run(["keys", "restore"], null, "Giving the keys back…");
+                        win.run(["keys", "--json"], out => win.keys = JSON.parse(out));
+                    }
+                }
+            }
+            GridLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 24
+                Layout.rightMargin: 24
+                Layout.bottomMargin: 20
+                columns: win.width < 1000 ? 1 : 2
+                columnSpacing: 36
+                rowSpacing: 8
+                uniformCellWidths: true
+                Repeater {
+                    model: win.keys
+                    RowLayout {
+                        id: combo
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: 10
+                        Word {
+                            Layout.fillWidth: true
+                            font.pixelSize: 14
+                            text: combo.modelData.name
+                        }
+                        Rectangle {
+                            implicitWidth: cap.implicitWidth + 18
+                            implicitHeight: 26
+                            radius: 7
+                            color: win.alpha(combo.modelData.missing ? "#e5484d" : win.ink, combo.modelData.missing ? 0.22 : 0.09)
+                            border.width: 1
+                            border.color: win.alpha(win.ink, 0.16)
+                            Word {
+                                id: cap
+                                anchors.centerIn: parent
+                                font.pixelSize: 13
+                                text: combo.modelData.missing ? "none, usually " + combo.modelData.usual.split("  or  ")[0] : combo.modelData.keys
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
     }
 
     Glass {
@@ -1650,11 +1818,44 @@ Window {
         }
     }
 
-    Word {
-        anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 12 }
-        font.pixelSize: 12
-        opacity: 0.8
-        text: "Esc hides Fresnel in the tray"
+    Row {
+        anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 9 }
+        spacing: 10
+        Word {
+            anchors.verticalCenter: parent.verticalCenter
+            font.pixelSize: 12
+            opacity: 0.8
+            text: "Esc hides Fresnel in the tray"
+        }
+        Word {
+            anchors.verticalCenter: parent.verticalCenter
+            font.pixelSize: 12
+            opacity: 0.5
+            text: "·"
+        }
+        C.AbstractButton {
+            id: leave
+            anchors.verticalCenter: parent.verticalCenter
+            implicitWidth: bye.implicitWidth + 12
+            implicitHeight: 22
+            Accessible.name: "Quit Fresnel"
+            HoverHandler { cursorShape: Qt.PointingHandCursor }
+            background: Rectangle {
+                radius: height / 2
+                color: win.alpha(win.ink, leave.down ? 0.2 : leave.hovered ? 0.14 : 0)
+                border.width: leave.visualFocus ? 1 : 0
+                border.color: win.ink
+            }
+            contentItem: Word {
+                id: bye
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                font.pixelSize: 12
+                font.underline: true
+                text: "Quit Fresnel"
+            }
+            onClicked: win.leavingAsked = true
+        }
     }
 
     Rectangle {
@@ -1695,40 +1896,7 @@ Window {
                     font.pixelSize: 14
                     text: "Remember this one. In a terminal, it brings your old desktop back:"
                 }
-                Rectangle {
-                    Layout.fillWidth: true
-                    implicitHeight: 48
-                    radius: 12
-                    color: win.alpha(win.accent, 0.16)
-                    border.width: 1
-                    border.color: win.alpha(win.accent, 0.55)
-                    RowLayout {
-                        anchors { fill: parent; leftMargin: 16; rightMargin: 6 }
-                        Word {
-                            Layout.fillWidth: true
-                            font.family: "JetBrains Mono"
-                            font.pixelSize: 16
-                            font.weight: Font.DemiBold
-                            text: "fresnel off"
-                        }
-                        TextEdit {
-                            id: clip
-                            visible: false
-                            text: "fresnel off"
-                        }
-                        Chip {
-                            id: copy
-                            property bool done: false
-                            implicitHeight: 36
-                            text: done ? "Copied ✓" : "Copy"
-                            onClicked: {
-                                clip.selectAll();
-                                clip.copy();
-                                done = true;
-                            }
-                        }
-                    }
-                }
+                Typed { text: win.wayOut }
                 RowLayout {
                     Layout.alignment: Qt.AlignRight
                     Layout.topMargin: 6
@@ -1744,6 +1912,59 @@ Window {
                             win.asking = false;
                             win.change(["on", "--take-over"], "Taking over…");
                             win.reload(false);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        visible: win.leavingAsked
+        radius: win.corner
+        color: Qt.rgba(0, 0, 0, 0.45)
+        z: 550
+        MouseArea {
+            anchors.fill: parent
+            hoverEnabled: true
+        }
+        Glass {
+            anchors.centerIn: parent
+            width: Math.min(parent.width - 80, 480)
+            height: farewell.implicitHeight + 56
+            color: win.ground
+            ColumnLayout {
+                id: farewell
+                anchors { left: parent.left; right: parent.right; top: parent.top; margins: 28 }
+                spacing: 14
+                Word {
+                    Layout.fillWidth: true
+                    font.pixelSize: 19
+                    font.weight: Font.DemiBold
+                    text: "Quit Fresnel?"
+                }
+                Word {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    lineHeight: 1.25
+                    text: "Your own wallpaper, colours and panels come back" + (win.now.rested.length ? ", and so does your other shell" : "") + ". The panels blink for a moment. To return, open Fresnel from your launcher."
+                }
+                RowLayout {
+                    Layout.alignment: Qt.AlignRight
+                    Layout.topMargin: 6
+                    spacing: 10
+                    Chip {
+                        text: "Stay"
+                        onClicked: win.leavingAsked = false
+                    }
+                    Chip {
+                        strong: true
+                        text: "Quit"
+                        onClicked: {
+                            win.leavingAsked = false;
+                            // Fresnel closes this window itself, once all is back.
+                            win.run(["quit"], null, "Putting everything back…");
                         }
                     }
                 }
@@ -1779,6 +2000,13 @@ Window {
         title: "Take colours from this picture"
         nameFilters: ["Pictures (*.jpg *.jpeg *.png *.webp *.bmp *.gif)"]
         onAccepted: win.change(["set", "wallpaper", decodeURIComponent(String(selectedFile).replace(/^file:\/\//, ""))], "Mixing the colours…")
+    }
+
+    Dialogs.FileDialog {
+        id: friends
+        title: "Who sits by the moon?"
+        nameFilters: ["GIFs and pictures (*.gif *.webp *.png *.jpg *.jpeg)"]
+        onAccepted: win.change(["set", "sky-picture", decodeURIComponent(String(selectedFile).replace(/^file:\/\//, ""))], "Making room…")
     }
 
     Dialogs.FolderDialog {

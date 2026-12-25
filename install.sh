@@ -20,6 +20,11 @@ apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 # Beside it first: a running program can't be written over.
 install -Dm755 target/release/fresnel "$bin.new"
 mv "$bin.new" "$bin"
+# Not every terminal looks in ~/.local/bin, and `fresnel off` has to work in all of them.
+if [ "$(readlink -f /usr/local/bin/fresnel 2>/dev/null)" != "$(readlink -f "$bin")" ] && [ ! -e /usr/bin/fresnel ]; then
+    echo "==> One small link in /usr/local/bin, so \`fresnel off\` works in every terminal."
+    sudo ln -sfn "$bin" /usr/local/bin/fresnel || echo "Without it, type ~/.local/bin/fresnel instead."
+fi
 mkdir -p "$apps"
 icons="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
 install -Dm644 app/fresnel.svg "$icons/fresnel.svg"

@@ -3,10 +3,12 @@ mod bar;
 mod color;
 mod deco;
 mod ini;
+mod keys;
 mod palette;
 mod pane;
 mod panels;
 mod plasma;
+mod report;
 mod rivals;
 mod scene;
 mod scheme;
@@ -77,7 +79,12 @@ fresnel: a glass skin for KDE Plasma that follows your wallpaper
   fresnel set vitals-side left|right
   fresnel set vitals-hide graphics,memory,fan,battery   (or none)
   fresnel set note-size small|medium|large
+  fresnel set sky-motion on|off
+  fresnel set sky-picture FILE  a GIF or picture beside the moon (or none)
   fresnel set unit c|f
+  fresnel keys                  keyboard shortcuts, and which are missing
+  fresnel keys restore          give KDE back the missing ones
+  fresnel report                something's wrong? writes ~/fresnel-report.txt
   fresnel place NAME            where you are, for the sun and the weather (or auto)
 ";
 
@@ -258,6 +265,10 @@ struct Options {
     vitals: bool,
     note: bool,
     sky: bool,
+    /// Nothing on the sky moves.
+    sky_still: bool,
+    /// Yours, beside the moon.
+    sky_picture: Option<PathBuf>,
     weather: bool,
     layout: Layout,
     /// The light in the panels that follows the cursor.
@@ -312,6 +323,8 @@ impl Default for Options {
             vitals: true,
             note: false,
             sky: false,
+            sky_still: false,
+            sky_picture: None,
             weather: false,
             layout: Layout::Islands,
             glow: true,
@@ -650,6 +663,15 @@ fn apply_wall(p: &Paths, force: bool, pick: Option<&Wall>) -> Result<bool> {
         plasma::hang(&w.path)?;
     }
     plasma::set_scheme(slot)?;
+    let active = Active {
+        slot: slot.into(),
+        wallpaper: file,
+        stamp: now,
+        clearest,
+    };
+    if p.bar().exists() {
+        dress(p, &opt, &active)?;
+    }
 
     let mut k = Ini::load(&p.kwin())?;
     k.set(DECO, "library", engine);
@@ -666,18 +688,7 @@ fn apply_wall(p: &Paths, force: bool, pick: Option<&Wall>) -> Result<bool> {
         }
     }
 
-    write_json(
-        &p.active(),
-        &Active {
-            slot: slot.into(),
-            wallpaper: file,
-            stamp: now,
-            clearest,
-        },
-    )?;
-    if p.bar().exists() {
-        dress(p, &opt)?;
-    }
+    write_json(&p.active(), &active)?;
     Ok(true)
 }
 
@@ -980,8 +991,12 @@ fn tiling_unload(p: &Paths) -> Result<()> {
 }
 
 /// Glass style for panels and pop-ups. Skips the work if it is already right.
-fn dress(p: &Paths, opt: &Options) -> Result<()> {
-    let active: Active = read_json(&p.active())?.unwrap_or_default();
+///
+/// It carries its own copy of the colours, so nothing else that writes KDE's
+/// settings can repaint the panels. Plasma reads that copy only when the name
+/// changes, so the colours are part of the name.
+fn dress(p: &Paths, opt: &Options, active: &Active) -> Result<()> {
+    let colours = fs::read(p.scheme(&active.slot)).unwrap_or_default();
     let body = palette::solid(
         opt.glass,
         if active.clearest > 0.0 {
@@ -990,12 +1005,15 @@ fn dress(p: &Paths, opt: &Options) -> Result<()> {
             thick()
         },
     );
-    let name = style::name(opt.mode, body);
+    let name = style::name(opt.mode, body, &colours);
     let old = Ini::load(&p.plasmarc())?.get("[Theme]", "name");
     if old.as_deref() == Some(&name) && p.style(&name).exists() {
         return Ok(());
     }
     style::write(&p.style(&name), &name, opt.mode, body)?;
+    if !colours.is_empty() {
+        write_atomic(&p.style(&name).join("colors"), &colours)?;
+    }
     plasma::set_style(&name)?;
     if let Some(o) = old.filter(|o| o.starts_with("fresnel-") && *o != name) {
         let _ = fs::remove_dir_all(p.style(&o));
@@ -1010,7 +1028,8 @@ fn bar_on(p: &Paths, opt: &Options) -> Result<()> {
             bar_rearrange(p, saved, None)?;
         }
         bar_move(p, opt.layout)?;
-        return dress(p, opt);
+        let active: Active = read_json(&p.active())?.unwrap_or_default();
+        return dress(p, opt, &active);
     }
     if !plasma::shell_running() {
         bail!("Plasma's shell isn't running");
@@ -1044,7 +1063,8 @@ fn bar_on(p: &Paths, opt: &Options) -> Result<()> {
     };
     let done = swap().and_then(|saved| {
         pane::write(&p.pane(), &program()?)?;
-        dress(p, opt)?;
+        let active: Active = read_json(&p.active())?.unwrap_or_default();
+        dress(p, opt, &active)?;
         plasma::start_shell()?;
         plasma::wait_for_panels(&saved.ours)
     });
@@ -1358,7 +1378,9 @@ fn wake(p: &Paths) -> Result<()> {
 
 fn on(p: &Paths, agreed: bool) -> Result<()> {
     if p.saved().exists() || spare(&p.saved()).exists() {
-        return switch_on(p);
+        let done = switch_on(p);
+        free_keys(p);
+        return done;
     }
     if let Ok(d) = std::env::var("XDG_CURRENT_DESKTOP")
         && !d.is_empty()
@@ -1369,6 +1391,8 @@ fn on(p: &Paths, agreed: bool) -> Result<()> {
     let done = take_over(p, agreed).and_then(|()| switch_on(p));
     if done.is_err() && !p.saved().exists() {
         wake(p)?;
+    } else {
+        free_keys(p);
     }
     done
 }
@@ -1463,53 +1487,230 @@ fn switch_on(p: &Paths) -> Result<()> {
 
 /// Is any part of our look on this desktop?
 fn wearing(p: &Paths) -> Result<bool> {
-    let ours = |v: Option<String>| v.is_some_and(|v| v.to_lowercase().contains("fresnel"));
-    Ok(p.bar().exists()
-        || ours(Ini::load(&p.globals())?.get("[General]", "ColorScheme"))
-        || ours(Ini::load(&p.kwin())?.get(DECO, "theme")))
+    Ok(p.bar().exists() || clothed(p)?)
 }
 
+/// The one command that must always work: a step that fails is noted, and the
+/// rest still happens.
 fn off(p: &Paths) -> Result<()> {
     let _ = systemctl(&["disable", "--now", UNIT]);
-    let _l = lock(p)?;
+    let _l = lock_soon(p)?;
+    let mut trouble: Option<anyhow::Error> = None;
+    let mut keep = |done: Result<()>, what: &'static str| {
+        if let Err(e) = done {
+            let e = e.context(what);
+            eprintln!("! {e:#}");
+            trouble.get_or_insert(e);
+        }
+    };
     let saved = read_either::<Before>(&p.saved());
-    if saved.is_none() && !p.saved().exists() && !wearing(p)? {
+    let ours = saved.is_some() || p.saved().exists() || clothed(p).unwrap_or(true);
+    if !ours && !p.bar().exists() {
         println!("Already off.");
         return wake(p);
     }
     let lost = saved.is_none();
-    let before = saved.unwrap_or_else(Before::kde_defaults);
     if let Ok(w) = plasma::wallpaper() {
-        write_json(&p.last_wall(), &w)?;
+        let _ = write_json(&p.last_wall(), &w);
     }
     let opt: Options = read_json(&p.options()).ok().flatten().unwrap_or_default();
     if widgets(p, &opt, false).is_err() && !plasma::shell_running() {
         // No shell to ask (text console): its files are the place.
-        let (mut a, mut v) = (Ini::load(&p.applets())?, Ini::load(&p.views())?);
-        bar::strip(&mut a, &mut v);
-        a.save(&p.applets())?;
-        v.save(&p.views())?;
+        keep(strip_file(p), "taking our widgets out");
     }
-    if let Some(walls) = &before.walls
+    if let Some(walls) = saved.as_ref().and_then(|b| b.walls.as_ref())
         && plasma::rehang(walls).is_err()
     {
-        rehang_file(p, walls)?;
+        keep(rehang_file(p, walls), "hanging your old wallpaper");
     }
-    bar_off(p).context("bringing the old taskbar back")?;
-    restore(p, &before)?;
+    keep(bar_off(p), "bringing the old taskbar back");
+    // After a half-finished try only the taskbar may be left to do.
+    if ours {
+        let before = saved.unwrap_or_else(Before::kde_defaults);
+        keep(restore(p, &before), "bringing your old colours back");
+    }
     let _ = fs::remove_file(p.config.join("systemd/user").join(UNIT));
     let _ = fs::remove_file(p.keeper());
     let _ = fs::remove_file(p.daylight());
     wake_skwd(p);
+    keep(wake(p), "waking the other shell");
+    if let Some(e) = trouble {
+        return Err(
+            e.context("most of it is off, but not all. Run this once more, or log out and in")
+        );
+    }
     println!(
         "Glass is off. {}",
-        if lost {
+        if lost && ours {
             "The note about your old look was lost, so KDE's own look is on."
         } else {
             "Your old look is back."
         }
     );
-    wake(p)
+    Ok(())
+}
+
+fn strip_file(p: &Paths) -> Result<()> {
+    let (mut a, mut v) = (Ini::load(&p.applets())?, Ini::load(&p.views())?);
+    bar::strip(&mut a, &mut v);
+    a.save(&p.applets())?;
+    v.save(&p.views())
+}
+
+/// Like `lock`, but something that hangs can't keep you from switching off.
+fn lock_soon(p: &Paths) -> Result<fs::File> {
+    fs::create_dir_all(&p.state)?;
+    let f = fs::File::create(p.state.join("lock"))?;
+    for _ in 0..200 {
+        if f.try_lock().is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(f)
+}
+
+/// Are the colours or the title bars ours?
+fn clothed(p: &Paths) -> Result<bool> {
+    let ours = |v: Option<String>| v.is_some_and(|v| v.to_lowercase().contains("fresnel"));
+    Ok(
+        ours(Ini::load(&p.globals())?.get("[General]", "ColorScheme"))
+            || ours(Ini::load(&p.kwin())?.get(DECO, "theme")),
+    )
+}
+
+/// What another shell wrote down when it took keys from KDE.
+fn taken_keys(p: &Paths) -> PathBuf {
+    p.config.join("caelestia/stolen-shortcuts.json")
+}
+
+/// The other shell rests, so its keys go back to KDE.
+fn free_keys(p: &Paths) {
+    if p.rested().exists() {
+        match keys::give_back(&taken_keys(p)) {
+            Ok(0) => {}
+            Ok(n) => println!("{n} keyboard shortcuts are KDE's again."),
+            Err(e) => eprintln!("the other shell may still hold some keys: {e:#}"),
+        }
+    }
+}
+
+/// Keyboard shortcuts: see them, or give KDE back what is missing.
+fn shortcuts(p: &Paths, args: &[&str]) -> Result<()> {
+    match args {
+        [] => {
+            for r in keys::list()?.as_array().into_iter().flatten() {
+                let s = |k: &str| r[k].as_str().unwrap_or_default().to_owned();
+                println!(
+                    "{:<26} {}",
+                    s("name"),
+                    if r["missing"] == true {
+                        format!("no key (usually {})", s("usual"))
+                    } else {
+                        s("keys")
+                    }
+                );
+            }
+        }
+        ["--json"] => println!("{}", keys::list()?),
+        ["restore"] => println!("{} given back.", keys::restore(&taken_keys(p))?),
+        _ => bail!("Use: fresnel keys, or fresnel keys restore"),
+    }
+    Ok(())
+}
+
+/// One file with everything we would ask for. See `report`.
+fn tell(p: &Paths, json: bool) -> Result<()> {
+    let opt: Options = read_json(&p.options()).ok().flatten().unwrap_or_default();
+    let active: Active = read_json(&p.active()).ok().flatten().unwrap_or_default();
+    let on = p.saved().exists();
+    let here = opt.here();
+    let mut hide = vec![here.0.name.clone()];
+    for f in [
+        Some(&active.wallpaper),
+        opt.wallpaper.as_ref(),
+        opt.walls.as_ref(),
+        opt.sky_picture.as_ref(),
+        opt.day_wall.as_ref(),
+        opt.night_wall.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        hide.extend(f.file_name().map(|n| n.to_string_lossy().into_owned()));
+        hide.extend(f.file_stem().map(|n| n.to_string_lossy().into_owned()));
+    }
+    let a = report::About {
+        home: &p.home,
+        on,
+        applets: p.applets(),
+        kwin: p.kwin(),
+        way_back: read_either::<Before>(&p.saved()).is_some(),
+        tiling: opt.tiling,
+        follower: systemctl(&["is-active", UNIT]).is_ok(),
+        rested: read_either(&p.rested()),
+        running: rivals::find(&p.views()).names(),
+        settings: format!(
+            "On: {on}. Panels: {}, layout {}. Scene: {}.\n\
+             Mode: {:?}, glass {}%, clearest {:.2}, follows the sun: {}.\n\
+             Frost in apps: {}, tiling: {}, glow: {}.\n\
+             Widgets: vitals {}, weather {}, sky {} (still {}, picture {}), note {}.\n\
+             Style: {}. Picture: {} of {}.\nProgram: {}",
+            p.bar().exists(),
+            serde_json::to_string(&opt.layout)?,
+            opt.scene.as_deref().unwrap_or("none"),
+            opt.mode,
+            opt.glass,
+            active.clearest,
+            opt.daylight,
+            p.frost().exists(),
+            opt.tiling,
+            opt.glow,
+            opt.vitals,
+            opt.weather,
+            opt.sky,
+            opt.sky_still,
+            opt.sky_picture.is_some(),
+            opt.note,
+            Ini::load(&p.plasmarc())
+                .ok()
+                .and_then(|i| i.get("[Theme]", "name"))
+                .unwrap_or_default(),
+            active
+                .wallpaper
+                .extension()
+                .map(|e| e.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            library(p, &opt).walls().len(),
+            program()?.display(),
+        ),
+        hide,
+    };
+    let checks = report::checks(&a);
+    let file = p.home.join("fresnel-report.txt");
+    write_atomic(&file, report::write(&a, &checks).as_bytes())?;
+    if json {
+        let bad: Vec<_> = checks
+            .iter()
+            .filter(|c| !c.ok)
+            .map(|c| serde_json::json!({ "what": c.what, "cure": c.cure }))
+            .collect();
+        println!(
+            "{}",
+            serde_json::json!({ "file": file, "count": checks.len(), "bad": bad })
+        );
+        return Ok(());
+    }
+    for c in &checks {
+        println!("{} {}", if c.ok { "✓" } else { "✗" }, c.what);
+        if !c.cure.is_empty() {
+            println!("    {}", c.cure);
+        }
+    }
+    println!(
+        "\nEverything is in ~/fresnel-report.txt. It stays on your computer: read it, then share it if you like."
+    );
+    Ok(())
 }
 
 /// Without a running shell (text console), its file is the place.
@@ -2127,6 +2328,8 @@ fn state(p: &Paths) -> Result<()> {
             "note": opt.note,
             "note_size": opt.note_size,
             "sky": opt.sky,
+            "sky_still": opt.sky_still,
+            "sky_picture": opt.sky_picture,
             "weather": opt.weather,
             "unit": if opt.fahrenheit { "f" } else { "c" },
             "place": here.0.name,
@@ -2137,6 +2340,7 @@ fn state(p: &Paths) -> Result<()> {
             "day_wall": opt.day_wall,
             "night_wall": opt.night_wall,
             "scene": opt.scene,
+            "way_out": report::way_out(&program()?, &p.home),
             "scenes": scenes,
             // Never used on this account: the app switches it on by itself.
             "fresh": !p.saved().exists() && !p.options().exists() && !p.last_wall().exists(),
@@ -2256,6 +2460,8 @@ fn set(p: &Paths, key: &str, value: &str) -> Result<()> {
         | ("vitals-side", "left" | "right")
         | ("note-size", "small" | "medium" | "large")
         | ("unit", "c" | "f")
+        | ("sky-motion", "on" | "off")
+        | ("sky-picture", _)
         | ("vitals-hide", _) => {
             let on = value == "on";
             match key {
@@ -2273,6 +2479,18 @@ fn set(p: &Paths, key: &str, value: &str) -> Result<()> {
                     }
                 }
                 "unit" => o.fahrenheit = value == "f",
+                "sky-motion" => o.sky_still = !on,
+                "sky-picture" if value == "none" => o.sky_picture = None,
+                "sky-picture" => {
+                    let f =
+                        fs::canonicalize(value).with_context(|| format!("no file at {value}"))?;
+                    // The desktop keeps playing it, so nothing enormous.
+                    if fs::metadata(&f)?.len() > 30_000_000 {
+                        bail!("that picture is over 30 MB; a smaller one is kinder to the desktop");
+                    }
+                    palette::seed_from_file(&f)?;
+                    o.sky_picture = Some(f);
+                }
                 _ => {
                     const ROWS: [&str; 4] = ["graphics", "memory", "fan", "battery"];
                     let hide: Vec<&str> = value
@@ -2340,7 +2558,14 @@ fn run() -> Result<()> {
     match a[..] {
         ["on"] => on(&p, false),
         ["on", "--take-over"] => on(&p, true),
-        ["rest"] if p.saved().exists() => take_over(&p, true),
+        ["rest"] if p.saved().exists() => {
+            take_over(&p, true)?;
+            free_keys(&p);
+            Ok(())
+        }
+        ["keys", ref rest @ ..] => shortcuts(&p, rest),
+        ["report"] => tell(&p, false),
+        ["report", "--json"] => tell(&p, true),
         ["wake"] => wake_beside(&p),
         ["off"] => off(&p),
         ["quit"] => quit(&p),
@@ -2358,7 +2583,7 @@ fn run() -> Result<()> {
         ["app"] => app(&p, ""),
         [
             "app",
-            page @ ("wallpapers" | "look" | "panels" | "widgets" | "scenes"),
+            page @ ("wallpapers" | "look" | "panels" | "widgets" | "scenes" | "help"),
         ] => app(&p, page),
         // The open window waits here to be sent to a page.
         ["listen"] => await_page(&p),
@@ -2414,7 +2639,12 @@ fn run() -> Result<()> {
             let body =
                 image::open(wall).map_or(0.7, |i| palette::clearest(&pal, &palette::patches(&i)));
             println!("clearest {body}");
-            style::write(&dir.join("style"), &style::name(mode, body), mode, body)?;
+            style::write(
+                &dir.join("style"),
+                &style::name(mode, body, b""),
+                mode,
+                body,
+            )?;
             apps::write(&dir.join("kv/Fresnel"), "Fresnel", &pal, body)?;
             deco::write_theme(&dir.join("Fresnel"), "Fresnel", &pal, body)
         }

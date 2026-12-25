@@ -9,9 +9,13 @@ use std::path::Path;
 /// Goes up when the drawing changes, so Plasma never shows a cached old one.
 const ART: u8 = 6;
 
-pub fn name(mode: Mode, alpha: f32) -> String {
+pub fn name(mode: Mode, alpha: f32, colours: &[u8]) -> String {
+    // A short fingerprint (FNV), enough to tell two palettes apart.
+    let mark = colours.iter().fold(0x811c_9dc5_u32, |h, b| {
+        (h ^ u32::from(*b)).wrapping_mul(0x0100_0193)
+    });
     format!(
-        "fresnel-{}-{:.0}-r{ART}",
+        "fresnel-{}-{:.0}-r{ART}-{mark:08x}",
         if mode == Mode::Dark { "dark" } else { "light" },
         alpha * 100.0
     )
@@ -212,7 +216,7 @@ pub fn write(dir: &Path, name: &str, mode: Mode, alpha: f32) -> Result<()> {
     )?;
     let meta = serde_json::json!({
         "KPlugin": { "Id": name, "Name": "Fresnel glass", "Description": "Frosted panels and pop-ups",
-            "Authors": [{ "Name": "Romi and Mithra" }], "Version": "1.4.1", "License": "MIT", "EnabledByDefault": true },
+            "Authors": [{ "Name": "Romi and Mithra" }], "Version": "1.5.2", "License": "MIT", "EnabledByDefault": true },
         "X-Plasma-API": "5.0"
     });
     write_atomic(

@@ -46,8 +46,20 @@ PlasmoidItem {
         tick: Plasmoid.configuration.tick ?? 0
         onStateChanged: root.hidden = state.vitals_hide ?? []
     }
+    // Like a bike when you turn the key: everything sweeps up once and falls
+    // back to what is true. The numbers never lie.
+    property real rev: 0
+    SequentialAnimation {
+        id: ignition
+        NumberAnimation { target: root; property: "rev"; to: 1; duration: 520; easing.type: Easing.InOutCubic }
+        PauseAnimation { duration: 90 }
+        NumberAnimation { target: root; property: "rev"; to: 0; duration: 780; easing.type: Easing.InOutQuad }
+    }
     onLookingChanged: {
         if (looking) {
+            if (Kirigami.Units.longDuration > 1) {
+                ignition.restart();
+            }
             last = null;
             look();
         }
@@ -135,7 +147,7 @@ PlasmoidItem {
                     radiusX: ring.reach
                     radiusY: ring.reach
                     startAngle: 135
-                    sweepAngle: 270 * Math.max(0.004, Math.min(1, ring.value / 100))
+                    sweepAngle: 270 * Math.max(0.004, root.rev, Math.min(1, ring.value / 100))
                 }
             }
         }
@@ -189,7 +201,7 @@ PlasmoidItem {
                 model: 41
                 Rectangle {
                     required property int index
-                    readonly property bool lit: index / 40 <= (Math.max(root.now.cpu.temp ?? 0, root.gpuTemp) - 30) / 70
+                    readonly property bool lit: index / 40 <= Math.max(root.rev > 0 ? root.rev : -1, (Math.max(root.now.cpu.temp ?? 0, root.gpuTemp) - 30) / 70)
                     x: dial.width / 2 - width / 2
                     y: dial.width / 2 - dial.reach
                     width: 1.5

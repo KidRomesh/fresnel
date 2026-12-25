@@ -42,7 +42,7 @@ unpack "$work"
 if ! command -v pacman >/dev/null; then
     bash "$work/fresnel/install.sh"
     finish "$HOME/.local/bin/fresnel"
-    echo "    To uninstall: ~/.local/bin/fresnel quit, then rm ~/.local/bin/fresnel"
+    echo "    To uninstall: fresnel quit, then sudo rm /usr/local/bin/fresnel ~/.local/bin/fresnel"
     exit 0
 fi
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$work/fresnel/Cargo.toml" | head -1)"

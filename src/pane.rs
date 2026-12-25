@@ -91,6 +91,7 @@ pub fn write_widget(dir: &Path, id: &str, program: &Path) -> Result<()> {
             include_str!("../widgets/shared/main.xml"),
         ),
         ("ui/Frost.qml", include_str!("../widgets/shared/Frost.qml")),
+        ("ui/Watch.qml", include_str!("../widgets/shared/Watch.qml")),
         (
             "ui/Teller.qml",
             include_str!("../widgets/shared/Teller.qml"),

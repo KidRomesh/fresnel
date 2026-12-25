@@ -75,12 +75,15 @@ Item {
         property color tint: frost.ground
         fragmentShader: Qt.resolvedUrl("glass.frag.qsb")
     }
-    // Plain tint where the shader can't run, and a ring while you write.
+    // Plain tint where the shader can't run. The line keeps light glass from
+    // vanishing on a pale picture, and gets stronger while you write.
     Rectangle {
+        readonly property bool plain: glass.status === ShaderEffect.Error
+        readonly property bool pale: frost.ground.hslLightness > 0.5
         anchors.fill: parent
         radius: 18
-        color: glass.status === ShaderEffect.Error ? Qt.alpha(frost.ground, 0.85) : "transparent"
-        border.width: frost.bright || glass.status === ShaderEffect.Error ? 1 : 0
-        border.color: Qt.alpha(frost.ink, 0.35)
+        color: plain ? Qt.alpha(frost.ground, 0.85) : "transparent"
+        border.width: frost.bright || plain || pale ? 1 : 0
+        border.color: Qt.alpha(frost.ink, frost.bright ? 0.35 : 0.2)
     }
 }

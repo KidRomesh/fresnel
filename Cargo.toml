@@ -1,6 +1,6 @@
 [package]
 name = "fresnel"
-version = "1.4.1"
+version = "1.5.2"
 edition = "2024"
 rust-version = "1.89"
 description = "A glass skin for KDE Plasma that follows your wallpaper, with one switch to turn it all on or off"

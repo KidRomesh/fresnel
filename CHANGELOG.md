@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.5.2
+
+- **`fresnel off` works in every terminal.** On Fedora it was hidden in a folder that some terminals don't look in. It also goes on when a step fails, and always wakes the other shell.
+- **Quit** is at the bottom of every page, not only in the tray.
+- **Help page:** KDE's keyboard shortcuts in one list, and the command that brings your old desktop back.
+- **Something's wrong?** One button (or `fresnel report`) checks everything, says what to do, and writes a file you can share. It changes nothing, sends nothing, and leaves names out.
+- When another shell goes to rest, KDE gets back the shortcuts that shell had taken, such as Meta for the launcher.
+
+## 1.5.1
+
+- The sky rests only when a window really hides it, not when one just touches it, and Show Desktop wakes it.
+- The moon glows less, its clouds look like clouds, and the stars are livelier.
+
+## 1.5.0
+
+Asked for by the first person who tried Fresnel on Fedora.
+
+- **The sky is alive:** stars twinkle and sometimes fall, thin clouds cross the moon, and the sun shimmers on its way. It rests while a window is over it, and it can be still if you like that better.
+- **Somebody by the moon:** any GIF or picture of yours can sit on the sky card.
+- **Vitals start like a bike:** everything sweeps up once, then falls back to the real values.
+- The panels carry their own copy of the colours, so no other program can leave them dark while the rest is light.
+- Cards keep a thin outline, and weather icons a shadow, so neither gets lost on a pale wallpaper.
+
 ## 1.4.1
 
 - A panel that docks to the screen's edge and floats again no longer keeps an outline of its other shape. The light under the cursor follows its corners too.

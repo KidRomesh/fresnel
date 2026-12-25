@@ -65,6 +65,32 @@ impl Rested {
         self.plasma_off |= old.plasma_off;
         self.plasma_masked |= old.plasma_masked;
     }
+    /// For a report: what rests and how, without anybody's paths.
+    pub fn about(&self) -> String {
+        let mut lines: Vec<String> = self
+            .rivals
+            .iter()
+            .map(|r| {
+                let unit = r.unit.as_deref().unwrap_or("started by hand");
+                let now = r
+                    .unit
+                    .as_deref()
+                    .map_or(String::new(), |u| say(&["is-active", u]));
+                format!(
+                    "  {}: {unit}, {}, now {now}",
+                    r.name,
+                    r.kept.as_deref().unwrap_or("only stopped")
+                )
+            })
+            .collect();
+        if let Some(p) = &self.package {
+            lines.push(format!("  Plasma was set up for {p}"));
+        }
+        if self.plasma_off {
+            lines.push("  Plasma's own shell was off".into());
+        }
+        lines.join("\n")
+    }
     pub fn is_empty(&self) -> bool {
         self.rivals.is_empty() && self.package.is_none() && !self.plasma_off
     }
@@ -377,19 +403,21 @@ pub fn rest(
 /// from a text console only the part for the next login can work.
 pub fn bring_back(rested: &Rested, views: &Path) -> Result<()> {
     if rested.package.is_some() || rested.plasma_off {
+        // Whatever goes wrong here, the other shell must still start below.
         let live = crate::plasma::shell_running();
         if live {
-            crate::plasma::pause_shell()?;
+            let _ = crate::plasma::pause_shell();
         }
-        if let Some(p) = &rested.package {
-            let mut v = Ini::load(views)?;
+        if let Some(p) = &rested.package
+            && let Ok(mut v) = Ini::load(views)
+        {
             v.set("[Shell]", "ShellPackage", p);
-            v.save(views)?;
+            let _ = v.save(views);
         }
         if rested.plasma_masked {
             told(&["mask", PLASMA]);
         } else if live && !rested.plasma_off {
-            crate::plasma::start_shell()?;
+            let _ = crate::plasma::start_shell();
         }
     }
     let mut stuck: Vec<&str> = Vec::new();
